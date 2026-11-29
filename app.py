@@ -999,7 +999,8 @@ def item_history(items, moves):
     m = moves[moves["item_id"] == it["id"]].copy()
     if m.empty: st.info("Nothing has been entered for this item yet."); return
     m["date"] = m.apply(lambda r: r["date"] if re.match(r"^\d{4}-\d\d-\d\d$", str(r["date"])) else str(r["ts"])[:10], axis=1)  # a mistyped date must not throw the order off
-    m = m.sort_values(["date", "ts"])
+    m["_out"] = (m["qty"] < 0).astype(int)  # same day: what came in (production, count) first, what went out (dispatch) after
+    m = m.sort_values(["date", "_out", "ts"])
     m["good"] = m.apply(lambda r: 0.0 if (r["void"] or r["bucket"] != "good") else r["qty"], axis=1); m["Balance"] = m["good"].cumsum()
     live = m[~m["void"] & (m["bucket"] == "good")]
     c1, c2, c3 = st.columns(3)
@@ -1012,7 +1013,7 @@ def item_history(items, moves):
     m["Where / who"] = m.apply(lambda r: " · ".join(x for x in [r["vehicle"], r["party"], ("Shift " + r["shift"]) if r["shift"] else "", r["machine"]] if x) + ("" if r["bucket"] == "good" else " [%s]" % r["bucket"]), axis=1)
     m["Status"] = m["void"].map({True: "CANCELLED", False: ""}); m["By"] = m["user"]; m["Note"] = m["note"]
     out = m[["Date", "Time", "What", "In (+)", "Out (-)", "Balance", "Where / who", "By", "Note", "Status"]]
-    newest = st.checkbox("Newest first", value=True, key="hist_new")
+    newest = st.checkbox("Newest first", value=False, key="hist_new2")
     out = out.iloc[::-1] if newest else out
     df_share("History", out.assign(Details=out[["Where / who", "By", "Note", "Status"]].apply(lambda r: "\n".join(x for x in r if str(x).strip()), axis=1)).drop(columns=["Where / who", "By", "Note", "Status"]))
     st.markdown("**Share this history** (to confirm or correct in the group)")
