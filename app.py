@@ -1,4 +1,5 @@
 """Evergreen Stock - one app for stock, production, dispatch, orders, returns, raw material and reports."""
+import re
 import html
 import io, os, time, zipfile, hashlib
 from datetime import date, timedelta
@@ -995,8 +996,10 @@ def item_history(items, moves):
     st.caption("Pick one item to see everything that happened to it: opening, production, dispatch, returns, counts, and the balance after each line.")
     it = pick_item("hist", items)
     if it is None: return
-    m = moves[moves["item_id"] == it["id"]].copy().sort_values(["date", "ts"])
+    m = moves[moves["item_id"] == it["id"]].copy()
     if m.empty: st.info("Nothing has been entered for this item yet."); return
+    m["date"] = m.apply(lambda r: r["date"] if re.match(r"^\d{4}-\d\d-\d\d$", str(r["date"])) else str(r["ts"])[:10], axis=1)  # a mistyped date must not throw the order off
+    m = m.sort_values(["date", "ts"])
     m["good"] = m.apply(lambda r: 0.0 if (r["void"] or r["bucket"] != "good") else r["qty"], axis=1); m["Balance"] = m["good"].cumsum()
     live = m[~m["void"] & (m["bucket"] == "good")]
     c1, c2, c3 = st.columns(3)
