@@ -11,7 +11,7 @@ import importlib
 import logic as L
 import wa
 import store as _store
-RELEASE = "2026-11-28-h"        # change on every release; it makes the app reload its own parts after an update
+RELEASE = "2026-11-29-a"        # change on every release; it makes the app reload its own parts after an update
 if getattr(L, "LOGIC_VERSION", None) != RELEASE or "Fleet" not in _store.SCHEMA:
     importlib.reload(_store); importlib.reload(L)
 from store import Store, LocalBackend, SheetsBackend, today, new_id, SCHEMA
@@ -530,6 +530,8 @@ def screen_dispatch():
     with c2: party = combo("Customer / place for the next items", parties, "d_party", "Type name")
     ddate = st.date_input("Dispatch date", value=date.today(), max_value=date.today(), key="d_date")
     cart = st.session_state.setdefault("cart", [])
+    _i, _m, _tab = load(); good = _tab.set_index("id")["good"].to_dict()
+    def instock(iid): return L.f(good.get(iid, 0))
     if (party or "").strip():
         have = {c[0] for c in cart if c[4] == (party or "").strip()}
         pend = [o for o in L.open_orders_for(S, party.strip()) if o["item_id"] not in have]
@@ -538,11 +540,14 @@ def screen_dispatch():
             st.markdown("**Pending orders of %s.** Tick what goes on this vehicle." % party.strip())
             chosen = []
             for o in pend:
-                if st.checkbox("%s: pending %s %s (ordered %s, sent %s)" % (nm.get(o["item_id"], "?"), L.fmt(o["pending"]), un.get(o["item_id"], ""), L.fmt(L.f(o["qty"])), L.fmt(L.f(o.get("sent")))), value=True, key="pp_" + o["id"]): chosen.append(o)
+                if st.checkbox("%s: pending %s %s (ordered %s, sent %s). In stock: %s" % (nm.get(o["item_id"], "?"), L.fmt(o["pending"]), un.get(o["item_id"], ""), L.fmt(L.f(o["qty"])), L.fmt(L.f(o.get("sent"))), L.fmt(instock(o["item_id"]))), value=True, key="pp_" + o["id"]): chosen.append(o)
             if chosen and st.button("➕ Add the ticked pending items to this vehicle (%d)" % len(chosen), key="pp_add"):
                 for o in chosen: cart.append((o["item_id"], float(o["pending"]), nm.get(o["item_id"], "?"), un.get(o["item_id"], ""), party.strip()))
                 dispatch_draft_save(cart); st.rerun()
     it = pick_item("disp", items, kinds=["finished"])
+    if it is not None:
+        _left = instock(it["id"]) - sum(c[1] for c in cart if c[0] == it["id"])
+        st.info("In stock: **%s %s**%s" % (L.fmt(instock(it["id"])), it["unit"], (" · %s left after what is already on this vehicle" % L.fmt(_left)) if any(c[0] == it["id"] for c in cart) else ""))
     with st.form("addline", clear_on_submit=True):
         qty = qty_box("Quantity to load", unit=(it["unit"] if it is not None else ""))
         if st.form_submit_button("➕ Add to this vehicle"):
@@ -557,7 +562,7 @@ def screen_dispatch():
             if len(groups) > 1 or gp: st.markdown("**→ %s**" % (gp or "(no customer named)"))
             for i, c in enumerate(cart):
                 if c[4] != gp: continue
-                a, b = st.columns([4, 1]); a.write("%s %s — %s" % (L.fmt(c[1]), c[3], c[2]))
+                a, b = st.columns([4, 1]); a.write("%s %s — %s  \n:%s[In stock: %s]" % (L.fmt(c[1]), c[3], c[2], "red" if c[1] > instock(c[0]) + 1e-9 else "gray", L.fmt(instock(c[0]))))
                 if b.button("✖", key="rm%d" % i): cart.pop(i); dispatch_draft_save(cart); st.rerun()
         neg = st.checkbox("Allow sending more than stock (admin only)", value=False) if IS_ADMIN else False
         tno = trip_no_pick(veh, str(ddate), "d_tno")
@@ -567,15 +572,10 @@ def screen_dispatch():
             tnames = L.transporter_names(S); cur = L.transporter_of(S, veh) if (veh or "").strip() else ""
             tr = st.selectbox("Transporter", tnames, index=tnames.index(cur) if cur in tnames else None, placeholder="Which transporter's vehicle is this?", key="d_tr_" + L.vkey(veh or ""))
             cost = st.number_input("Transport cost for this vehicle (₹, optional, you can fill it later in Transport)", min_value=0.0, value=None, step=100.0, format="%g", key="d_cost_" + L.vkey(veh or ""), placeholder="Decide later")
-        ticked = {}
-        names = items.set_index("id")["name"].to_dict()
+        ticked = {}   # the customer's open orders for these items are counted automatically (oldest first); nothing to tick
         for gp in groups:
             cands = L.open_orders_for(S, gp, {c[0] for c in cart if c[4] == gp}) if gp else []
-            if cands: st.markdown("**Open orders of %s. Ticked ones are counted against this load.**" % gp)
-            for o in cands:
-                if o["id"] in ticked.get(gp, []) or any(o["id"] in v for v in ticked.values()): continue
-                if st.checkbox("%s: %s (ordered %s, already sent %s, pending %s)" % (o["party"], names.get(o["item_id"], "?"), L.fmt(L.f(o["qty"])), L.fmt(L.f(o.get("sent"))), L.fmt(o["pending"])),
-                               value=True, key="dk_" + o["id"]): ticked.setdefault(gp, []).append(o["id"])
+            if cands: ticked[gp] = [o["id"] for o in cands]
         if st.button("✅ Save dispatch", type="primary", key="d_save"):
             trip = nonce("disp")
             drops = [(gp, [(c[0], c[1]) for c in cart if c[4] == gp]) for gp in groups]
