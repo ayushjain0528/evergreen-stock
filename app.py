@@ -11,7 +11,7 @@ import importlib
 import logic as L
 import wa
 import store as _store
-RELEASE = "2026-11-29-a"        # change on every release; it makes the app reload its own parts after an update
+RELEASE = "2026-11-29-b"        # change on every release; it makes the app reload its own parts after an update
 if getattr(L, "LOGIC_VERSION", None) != RELEASE or "Fleet" not in _store.SCHEMA:
     importlib.reload(_store); importlib.reload(L)
 from store import Store, LocalBackend, SheetsBackend, today, new_id, SCHEMA
@@ -1012,6 +1012,27 @@ def item_history(items, moves):
     newest = st.checkbox("Newest first", value=True, key="hist_new")
     out = out.iloc[::-1] if newest else out
     df_share("History", out.assign(Details=out[["Where / who", "By", "Note", "Status"]].apply(lambda r: "\n".join(x for x in r if str(x).strip()), axis=1)).drop(columns=["Where / who", "By", "Note", "Status"]))
+    st.markdown("**Share this history** (to confirm or correct in the group)")
+    span = st.selectbox("Include", ["Last 7 days", "Last 30 days", "Everything"], index=1, key="hist_span")
+    try:
+        from datetime import timedelta as _td
+        import slip as _slip
+        cut = {"Last 7 days": 7, "Last 30 days": 30}.get(span)
+        full = m.copy(); first = str(date.today() - _td(days=cut)) if cut else ""
+        before = full[full["date"] < first] if cut else full.iloc[0:0]
+        part = full[full["date"] >= first] if cut else full
+        opening = (float(before["good"].sum()) if cut else None)
+        lines = []
+        for _, r in part.iterrows():
+            good_ = (r["bucket"] == "good")
+            lines.append(dict(date=r["date"], what=KIND.get(r["type"], r["type"]).split(" /")[0], note=r["note"].split(" [")[0],
+                              where=" · ".join(x for x in [r["vehicle"], r["party"], ("Shift " + r["shift"]) if r["shift"] else "", r["machine"]] if x) + ("" if good_ else " [%s]" % r["bucket"]),
+                              qty_in=(r["qty"] if (r["qty"] > 0 and good_) else 0), qty_out=((-r["qty"]) if (r["qty"] < 0 and good_) else 0), balance=r["Balance"], void=bool(r["void"])))
+        nm_ = ("%s | %s" % (it["brand"], it["name"]) if it["brand"] and str(it["brand"]).lower() != "evergreen" else it["name"])
+        pdf = _slip.make_history_pdf(nm_, it["unit"], float(live["qty"].sum()), lines, ME, span.lower() if cut else "all entries", opening)
+        st.download_button("Download history slip (PDF)", pdf, "history-%s-%s.pdf" % (it["id"], date.today().strftime("%d%b")), "application/pdf", key="hist_pdf")
+    except Exception as e:
+        st.caption("History slip not available (%s)" % str(e)[:80])
     st.download_button("Download this item's history (CSV)", out.to_csv(index=False), "history-%s.csv" % it["id"], "text/csv")
 
 
