@@ -611,6 +611,16 @@ def share_table(title, headers, rows, num=(), bold=(), sub="", w0="34%"):
     st.markdown('<div class="sh%s"><div class="sh-t">%s<span>%s</span></div><table><thead><tr>%s</tr></thead><tbody>%s</tbody></table></div>' % (" dense" if len(headers) >= 6 else (" mid" if len(headers) == 5 else ""), html.escape(title), html.escape(sub), th, body), unsafe_allow_html=True)
 
 
+def table_pdf_button(title, sub, headers, rows, num, key, widths=None):
+    """Download a list as a PDF (then share it from the phone's Downloads / share sheet)."""
+    try:
+        import slip as _slip
+        pdf = _slip.make_table_pdf(title, sub, headers, rows, num=num, widths=widths, who=ME)
+        st.download_button("Download as PDF to share", pdf, "%s-%s.pdf" % (title.lower().replace(" ", "-"), date.today().strftime("%d%b")), "application/pdf", key=key)
+    except Exception as e:
+        st.caption("PDF not available (%s)" % str(e)[:80])
+
+
 def df_share(title, df, sub="", bold=(), w0=None, cap=None):
     """Any table as the same one-page card as To produce: every row on the page, fits phone and desktop."""
     df = df.copy(); cols = list(df.columns); low = {c.lower(): c for c in cols}
@@ -647,10 +657,12 @@ def screen_orders():
             if view.startswith("By item"):
                 rows = [("%s %s\n%s · %s" % (r.brand, r.item, r.category, r.unit), r.customers, L.fmt(r.ordered), L.fmt(r.in_stock), L.fmt(r.to_make) if r.to_make > 0 else "-") for r in tp.itertuples()]
                 share_table("To produce", ["Item", "Customers", "Order", "Stock", "Make"], rows, num={2, 3, 4}, bold={4}, sub=date.today().strftime("%d %b %Y"))
+                table_pdf_button("To produce", date.today().strftime("%d %b %Y"), ["Item", "Customers", "Order", "Stock", "Make"], rows, {2, 3, 4}, "tp_item", [70 * 2.83, 52 * 2.83, 20 * 2.83, 20 * 2.83, 20 * 2.83])
             else:
                 po = L.pending_orders(S).sort_values(["Customer", "Category", "Item"])
                 rows = [(r.Customer, "%s\n%s" % (r.Item.replace(" | ", " "), r.Category), "%s %s" % (L.fmt(r.Pending), r.Unit), r.Needed_by[5:]) for r in po.itertuples()]
                 share_table("Pending orders by customer", ["Customer", "Item", "Pending", "By"], rows, num={2}, sub=date.today().strftime("%d %b %Y"))
+                table_pdf_button("Pending orders by customer", date.today().strftime("%d %b %Y"), ["Customer", "Item", "Pending", "By"], rows, {2}, "tp_cust", [45 * 2.83, 85 * 2.83, 32 * 2.83, 20 * 2.83])
             st.caption("The whole list is on one page. Take a screenshot to share it.")
     with b:
         parties = L.all_parties(S)

@@ -77,3 +77,35 @@ def make_history_pdf(item, unit, stock, rows, who, period, opening=None):
         canvas.drawRightString(A4[0] - 10 * mm, 7 * mm, "Page %d" % d.page); canvas.restoreState()
     doc.build(story, onFirstPage=foot, onLaterPages=foot)
     return buf.getvalue()
+
+
+def make_table_pdf(title, sub, headers, rows, num=(), widths=None, who=""):
+    """Any list (To produce, pending orders ...) as a clean A4 PDF to download and share. Cells may hold 'line1\\nline2'."""
+    from reportlab.lib.pagesizes import A4
+    from datetime import datetime
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=10 * mm, rightMargin=10 * mm, topMargin=10 * mm, bottomMargin=12 * mm, title=title)
+    ss = getSampleStyleSheet()
+    h = ParagraphStyle("h", parent=ss["Title"], fontSize=15, spaceAfter=1, alignment=0)
+    sm = ParagraphStyle("s", parent=ss["Normal"], fontSize=9, leading=12)
+    cell = ParagraphStyle("c", parent=ss["Normal"], fontSize=8.5, leading=10.5)
+    cellr = ParagraphStyle("cr", parent=cell, alignment=2)
+    esc = lambda s: str(s or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    def mk(v, right):
+        parts = str(v).split("\n"); t = esc(parts[0]) + "".join("<br/><font size=7.5 color='#666666'>%s</font>" % esc(p) for p in parts[1:])
+        return Paragraph(t, cellr if right else cell)
+    data = [[Paragraph("<b>%s</b>" % esc(x), cellr if i in num else cell) for i, x in enumerate(headers)]]
+    for r in rows: data.append([mk(c, i in num) for i, c in enumerate(r)])
+    tot = 182 * mm; n = len(headers)
+    widths = widths or [tot * 0.36] + [tot * 0.64 / (n - 1)] * (n - 1)
+    t = Table(data, colWidths=widths, repeatRows=1)
+    t.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), .4, colors.HexColor("#999999")), ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#E8F5E9")),
+                           ("VALIGN", (0, 0), (-1, -1), "TOP"), ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F7FAF8")])]))
+    gray = ParagraphStyle("g", parent=cell, fontSize=7.5, textColor=colors.HexColor("#666666"))
+    story = [Paragraph("Evergreen Irrigation", h), Paragraph("<b>%s</b> &nbsp; %s" % (esc(title.upper()), esc(sub)), sm), Spacer(1, 3 * mm), t,
+             Spacer(1, 4 * mm), Paragraph("Made by %s on %s." % (esc(who), datetime.now().strftime("%d/%m/%Y %H:%M")), gray)]
+    def foot(canvas, d):
+        canvas.saveState(); canvas.setFont("Helvetica", 7.5); canvas.setFillColor(colors.HexColor("#666666"))
+        canvas.drawRightString(A4[0] - 10 * mm, 7 * mm, "Page %d" % d.page); canvas.restoreState()
+    doc.build(story, onFirstPage=foot, onLaterPages=foot)
+    return buf.getvalue()
