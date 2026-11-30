@@ -5,7 +5,7 @@ import pandas as pd
 from store import SCHEMA, new_id, stamp, today, hash_pin, check_hash, token_hash, new_token, now
 from datetime import timedelta, date as _date
 
-LOGIC_VERSION = "2026-11-30-a"
+LOGIC_VERSION = "2026-11-30-b"
 BUCKETS = ["good", "hold", "bgrade", "recycle", "scrap"]
 BUCKET_NAME = {"good": "Good stock", "hold": "On hold (returns)", "bgrade": "B-grade", "recycle": "To recycle", "scrap": "Scrap"}
 ROLES = ["admin", "supervisor", "operator", "loader", "sales"]
@@ -803,8 +803,9 @@ def freight_drops(store, d1, d2, with_own=False, with_settled=False):
         if str(ld["void"]) in ("1", "True", "true", "1.0") or not (d1 <= ld["date"] <= d2): continue
         k = trip_key(ld["date"], ld["vehicle"], ld["round"])
         e = g.setdefault(k, dict(ref=k, date=ld["date"], vehicle=" ".join(str(ld["vehicle"]).split()), trip=str(ld["round"]).strip() or "1", parties=[], qty=0.0))
-        _dm = re.match(r"Taluk: ([^·]+)", str(ld.get("note") or ""))
-        e["parties"].append("Sprinkler load" + ((" to " + _dm.group(1).strip()) if _dm else "") + ((" (%s sets)" % fmt(ld["sets"])) if f(ld["sets"]) > 0 else ""))
+        _n = str(ld.get("note") or ""); _dm = re.match(r"Taluk: ([^·|]+)", _n)
+        _dest = _dm.group(1).strip() if _dm else (_n.split("|")[0].strip() if "auto:" in _n and "|" in _n else "")  # older auto loads: "taluk | ref | auto:key"
+        e["parties"].append("Sprinkler load" + ((" to " + _dest) if _dest else "") + ((" (%s sets)" % fmt(ld["sets"])) if f(ld["sets"]) > 0 else ""))
     out = []
     for k, e in g.items():
         x = fr.get(k)
