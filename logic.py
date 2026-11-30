@@ -5,7 +5,7 @@ import pandas as pd
 from store import SCHEMA, new_id, stamp, today, hash_pin, check_hash, token_hash, new_token, now
 from datetime import timedelta, date as _date
 
-LOGIC_VERSION = "2026-11-30-b"
+LOGIC_VERSION = "2026-11-30-c"
 BUCKETS = ["good", "hold", "bgrade", "recycle", "scrap"]
 BUCKET_NAME = {"good": "Good stock", "hold": "On hold (returns)", "bgrade": "B-grade", "recycle": "To recycle", "scrap": "Scrap"}
 ROLES = ["admin", "supervisor", "operator", "loader", "sales"]
@@ -803,8 +803,7 @@ def freight_drops(store, d1, d2, with_own=False, with_settled=False):
         if str(ld["void"]) in ("1", "True", "true", "1.0") or not (d1 <= ld["date"] <= d2): continue
         k = trip_key(ld["date"], ld["vehicle"], ld["round"])
         e = g.setdefault(k, dict(ref=k, date=ld["date"], vehicle=" ".join(str(ld["vehicle"]).split()), trip=str(ld["round"]).strip() or "1", parties=[], qty=0.0))
-        _n = str(ld.get("note") or ""); _dm = re.match(r"Taluk: ([^·|]+)", _n)
-        _dest = _dm.group(1).strip() if _dm else (_n.split("|")[0].strip() if "auto:" in _n and "|" in _n else "")  # older auto loads: "taluk | ref | auto:key"
+        _dest = place_text(ld.get("note"))
         e["parties"].append("Sprinkler load" + ((" to " + _dest) if _dest else "") + ((" (%s sets)" % fmt(ld["sets"])) if f(ld["sets"]) > 0 else ""))
     out = []
     for k, e in g.items():
@@ -820,11 +819,41 @@ def freight_drops(store, d1, d2, with_own=False, with_settled=False):
 
 
 # ---------- sprinkler loads (no stock effect; they only feed the transport screens) ----------
-def add_load(store, user, day, vehicle, rnd, sets, note="", dest=""):
-    dest = " ".join(str(dest or "").split())
-    if dest: note = "Taluk: %s" % dest + ((" · " + note) if note else "")
+def parse_place(note):
+    """A load note is 'Taluk: X, Dist: Y, RSK: Z | other parts | auto:key'. Older auto notes start with just the taluk. Returns (taluk, dist, rsk, other_parts)."""
+    n = str(note or "").replace(" · ", " | "); parts = [p.strip() for p in n.split(" | ") if p.strip()]
+    t = d = r = ""; rest = []
+    for i, p in enumerate(parts):
+        if re.match(r"(Taluk|Dist|RSK):", p):
+            for seg in p.split(","):
+                m = re.match(r"\s*(Taluk|Dist|RSK):\s*(.*)", seg)
+                if m:
+                    k, v = m.group(1), m.group(2).strip()
+                    if k == "Taluk": t = v
+                    elif k == "Dist": d = v
+                    else: r = v
+        elif i == 0 and any(x.startswith("auto:") for x in parts) and len(parts) > 1: t = p
+        else: rest.append(p)
+    return t, d, r, rest
+
+def build_place_note(taluk, dist, rsk, rest):
+    place = ", ".join(x for x in [("Taluk: " + taluk.strip()) if taluk.strip() else "", ("Dist: " + dist.strip()) if dist.strip() else "", ("RSK: " + rsk.strip()) if rsk.strip() else ""] if x)
+    return " | ".join(x for x in [place] + list(rest) if x)
+
+def set_load_place(store, load_id, taluk, dist, rsk):
+    r = next((x for x in store.rows("Loads") if x["id"] == load_id), None)
+    if not r: raise Problem("Load not found.")
+    _, _, _, rest = parse_place(r["note"])
+    row = dict(r); row["note"] = build_place_note(taluk, dist, rsk, rest); store.update("Loads", r["_r"], row)
+
+def place_text(note):
+    t, d, r, _ = parse_place(note)
+    return ", ".join(x for x in [t, d, ("RSK " + r) if r else ""] if x)
+
+def add_load(store, user, day, vehicle, rnd, sets, note="", taluk="", dist="", rsk=""):
     v = " ".join(str(vehicle or "").upper().split())
     if not v: raise Problem("Enter the vehicle number.")
+    note = build_place_note(" ".join(str(taluk or "").split()), " ".join(str(dist or "").split()), " ".join(str(rsk or "").split()), [note.strip()] if str(note or "").strip() else [])
     r = int(f(rnd, 1)) if f(rnd, 1) >= 1 else 1
     store.append("Loads", [dict(id=new_id(), ts=stamp(), date=day, vehicle=v, round=r, sets=round(max(f(sets), 0), 3) or "", note=note, user=user, void="")])
 
