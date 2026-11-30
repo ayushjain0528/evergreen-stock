@@ -5,7 +5,7 @@ import pandas as pd
 from store import SCHEMA, new_id, stamp, today, hash_pin, check_hash, token_hash, new_token, now
 from datetime import timedelta, date as _date
 
-LOGIC_VERSION = "2026-11-30-c"
+LOGIC_VERSION = "2026-11-30-d"
 BUCKETS = ["good", "hold", "bgrade", "recycle", "scrap"]
 BUCKET_NAME = {"good": "Good stock", "hold": "On hold (returns)", "bgrade": "B-grade", "recycle": "To recycle", "scrap": "Scrap"}
 ROLES = ["admin", "supervisor", "operator", "loader", "sales"]
@@ -819,7 +819,7 @@ def freight_drops(store, d1, d2, with_own=False, with_settled=False):
 
 
 # ---------- sprinkler loads (no stock effect; they only feed the transport screens) ----------
-def parse_place(note):
+def parse_place(note):  # returns (dist, taluk, rsk, other_parts)
     """A load note is 'Taluk: X, Dist: Y, RSK: Z | other parts | auto:key'. Older auto notes start with just the taluk. Returns (taluk, dist, rsk, other_parts)."""
     n = str(note or "").replace(" · ", " | "); parts = [p.strip() for p in n.split(" | ") if p.strip()]
     t = d = r = ""; rest = []
@@ -834,26 +834,45 @@ def parse_place(note):
                     else: r = v
         elif i == 0 and any(x.startswith("auto:") for x in parts) and len(parts) > 1: t = p
         else: rest.append(p)
-    return t, d, r, rest
+    return d, t, r, rest
 
-def build_place_note(taluk, dist, rsk, rest):
-    place = ", ".join(x for x in [("Taluk: " + taluk.strip()) if taluk.strip() else "", ("Dist: " + dist.strip()) if dist.strip() else "", ("RSK: " + rsk.strip()) if rsk.strip() else ""] if x)
+def build_place_note(dist, taluk, rsk, rest):
+    place = ", ".join(x for x in [("Dist: " + dist.strip()) if dist.strip() else "", ("Taluk: " + taluk.strip()) if taluk.strip() else "", ("RSK: " + rsk.strip()) if rsk.strip() else ""] if x)
     return " | ".join(x for x in [place] + list(rest) if x)
 
-def set_load_place(store, load_id, taluk, dist, rsk):
+def set_load_place(store, load_id, dist, taluk, rsk):
     r = next((x for x in store.rows("Loads") if x["id"] == load_id), None)
     if not r: raise Problem("Load not found.")
     _, _, _, rest = parse_place(r["note"])
-    row = dict(r); row["note"] = build_place_note(taluk, dist, rsk, rest); store.update("Loads", r["_r"], row)
+    row = dict(r); row["note"] = build_place_note(dist, taluk, rsk, rest); store.update("Loads", r["_r"], row)
 
 def place_text(note):
-    t, d, r, _ = parse_place(note)
-    return ", ".join(x for x in [t, d, ("RSK " + r) if r else ""] if x)
+    d, t, r, _ = parse_place(note)
+    return ", ".join(x for x in [d, t, ("RSK " + r) if r else ""] if x)
 
-def add_load(store, user, day, vehicle, rnd, sets, note="", taluk="", dist="", rsk=""):
+def rsk_book(store):
+    """What we learned from earlier loads: RSK (lower case) -> (district, taluk, RSK as written). The latest load wins."""
+    book = {}
+    for ld in sorted([x for x in store.rows("Loads") if str(x["void"]) not in ("1", "True", "true")], key=lambda x: (str(x["date"]), str(x["ts"]))):
+        d, t, r, _ = parse_place(ld["note"])
+        if r and (d or t): book[r.lower()] = (d, t, r)
+    return book
+
+def rsk_cost(store, transporter, rsk, skip_ref=""):
+    """The cost of the latest earlier trip of this transporter to this RSK: (amount, date) or None."""
+    if not rsk or not transporter: return None
+    fr = {x["ref"]: x for x in store.rows("Freight")}; best = None
+    for ld in sorted([x for x in store.rows("Loads") if str(x["void"]) not in ("1", "True", "true")], key=lambda x: (str(x["date"]), str(x["ts"]))):
+        if parse_place(ld["note"])[2].lower() != rsk.lower(): continue
+        ref = trip_key(ld["date"], ld["vehicle"], ld["round"]); x = fr.get(ref)
+        if ref == skip_ref or not x or x["amount"] in ("", None): continue
+        if (x["transporter"] or transporter_of(store, ld["vehicle"])) == transporter: best = (f(x["amount"]), ld["date"])
+    return best
+
+def add_load(store, user, day, vehicle, rnd, sets, note="", dist="", taluk="", rsk=""):
     v = " ".join(str(vehicle or "").upper().split())
     if not v: raise Problem("Enter the vehicle number.")
-    note = build_place_note(" ".join(str(taluk or "").split()), " ".join(str(dist or "").split()), " ".join(str(rsk or "").split()), [note.strip()] if str(note or "").strip() else [])
+    note = build_place_note(" ".join(str(dist or "").split()), " ".join(str(taluk or "").split()), " ".join(str(rsk or "").split()), [note.strip()] if str(note or "").strip() else [])
     r = int(f(rnd, 1)) if f(rnd, 1) >= 1 else 1
     store.append("Loads", [dict(id=new_id(), ts=stamp(), date=day, vehicle=v, round=r, sets=round(max(f(sets), 0), 3) or "", note=note, user=user, void="")])
 

@@ -12,7 +12,7 @@ import importlib
 import logic as L
 import wa
 import store as _store
-RELEASE = "2026-11-30-c"        # change on every release; it makes the app reload its own parts after an update
+RELEASE = "2026-11-30-d"        # change on every release; it makes the app reload its own parts after an update
 if getattr(L, "LOGIC_VERSION", None) != RELEASE or "Fleet" not in _store.SCHEMA:
     importlib.reload(_store); importlib.reload(L)
 from store import Store, LocalBackend, SheetsBackend, today, new_id, SCHEMA
@@ -856,23 +856,36 @@ def screen_sprinkler():
     nxt = (max([int(k) for k in done if str(k).isdigit()] + [0]) + 1) if any(v == "sprinkler load" for v in done.values()) else 1
     rnd = c2.number_input("Round of the day", min_value=1, value=nxt, step=1, key="sp_rnd_%s_%s_%s" % (L.vkey(vp or ""), day, nxt))
     if done: st.info("This vehicle already has on %s: %s. Using the same round number as a stock dispatch makes them one trip with one cost." % (day.strftime("%d %b"), ", ".join("round %s (%s)" % (k, v) for k, v in sorted(done.items()))))
-    with st.form("spl", clear_on_submit=True):
-        sets = qty_box("Sets or farmers in this load (optional)")
-        cost = st.number_input("Transport cost for this round (leave 0 to decide later)", min_value=0.0, value=0.0, step=100.0, format="%g")
-        p1, p2, p3 = st.columns(3)
-        taluk = p1.text_input("Taluk"); dist = p2.text_input("District"); rsk = p3.text_input("RSK")
-        note = st.text_input("Note (optional)")
-        if st.form_submit_button("Save load", type="primary"):
-            if not (vp or "").strip(): st.error("Choose or type the vehicle first.")
-            elif run(L.add_load, ME, str(day), vp, rnd, sets or 0, note, taluk, dist, rsk, ok="Load saved"):
-                if cost > 0: L.set_freight(S, ME, L.trip_key(str(day), vp, int(rnd)), str(day), " ".join(vp.upper().split()), "Sprinkler", L.transporter_of(S, vp), cost)
-                st.rerun()
+    n_ = st.session_state.get("sp_n", 0); book = L.rsk_book(S)
+    kd, kt, kr, kc = ("sp_%s_%d" % (x, n_) for x in ("d", "t", "r", "c"))
+    sets = qty_box("Sets or farmers in this load (optional)")
+    def _fill():   # an RSK we have seen before fills its district and taluk
+        hit = book.get(str(st.session_state.get(kr, "")).strip().lower())
+        if hit:
+            if not st.session_state.get(kd): st.session_state[kd] = hit[0]
+            if not st.session_state.get(kt): st.session_state[kt] = hit[1]
+    p1, p2, p3 = st.columns(3)
+    dist = p1.text_input("District", key=kd); taluk = p2.text_input("Taluk", key=kt); rsk = p3.text_input("RSK", key=kr, on_change=_fill)
+    tr_ = L.transporter_of(S, vp) if (vp or "").strip() else ""
+    sug = L.rsk_cost(S, tr_, rsk.strip()) if rsk.strip() else None
+    tok = "%s|%s" % (rsk.strip().lower(), tr_)
+    if sug and tok != st.session_state.get(kc + "_last"):
+        st.session_state[kc] = float(sug[0]); st.session_state[kc + "_last"] = tok
+    cost = st.number_input("Transport cost for this round (leave 0 to decide later)", min_value=0.0, step=100.0, format="%g", key=kc)
+    if sug: st.warning("Cost ₹%s filled from the earlier trip of %s to RSK %s on %s. Please check it, you can change it." % (L.money(sug[0]).replace("₹", ""), tr_, rsk.strip(), sug[1][8:] + "/" + sug[1][5:7]))
+    note = st.text_input("Note (optional)", key="sp_note_%d" % n_)
+    if st.button("Save load", type="primary", key="sp_save_%d" % n_):
+        if not (vp or "").strip(): st.error("Choose or type the vehicle first.")
+        elif run(L.add_load, ME, str(day), vp, rnd, sets or 0, note, dist, taluk, rsk, ok="Load saved"):
+            if cost > 0: L.set_freight(S, ME, L.trip_key(str(day), vp, int(rnd)), str(day), " ".join(vp.upper().split()), "Sprinkler", L.transporter_of(S, vp), cost)
+            st.session_state["sp_n"] = n_ + 1; st.rerun()
     td = date.today(); d1 = td.replace(day=1); d2 = td.replace(day=calendar.monthrange(td.year, td.month)[1])
     vr = L.vehicle_rounds(S, str(d1), str(d2))
     if vr: df_share("Vehicles and rounds this month", pd.DataFrame(vr).assign(Cost=lambda d: d["Cost"].map(L.money)), sub="%s to %s, after settled dates" % (d1.strftime("%d %b"), d2.strftime("%d %b")))
     st.markdown("**Latest sprinkler loads**")
     rows = [r for r in reversed(S.rows("Loads")) if str(r["void"]) not in ("1", "True", "true")][:12]
     frmap = {x["ref"]: x for x in S.rows("Freight")}
+    book = L.rsk_book(S)
     if not rows: st.caption("None yet.")
     for r in rows:
         a, b = st.columns([5, 1.3])
@@ -880,17 +893,22 @@ def screen_sprinkler():
         if b.button("Undo", key="ul_" + r["id"]): L.void_load(S, r["id"]); act("load_undone", r["id"]); st.rerun()
         ref = L.trip_key(r["date"], r["vehicle"], r["round"]); fx = frmap.get(ref); tcur = (fx["transporter"] if fx and fx["transporter"] else L.transporter_of(S, r["vehicle"])); acur = (L.f(fx["amount"]) if fx and fx["amount"] not in ("", None) else None)
         head = "Cost and transporter: " + ((tcur or "no transporter yet") + (" · ₹%s" % L.money(acur).replace("₹", "") if acur is not None else " · cost not set"))
+        d0, t0, r0, _ = L.parse_place(r["note"])
+        if r0 and not (d0 and t0):
+            hit = book.get(r0.lower())
+            if hit: d0, t0 = d0 or hit[0], t0 or hit[1]
         with st.expander("Place: " + (L.place_text(r["note"]) or "not set") + " (edit)"):
-            t0, d0, r0, _ = L.parse_place(r["note"])
             q1, q2, q3 = st.columns(3)
-            nt = q1.text_input("Taluk", value=t0, key="pt_" + r["id"]); nd = q2.text_input("District", value=d0, key="pd_" + r["id"]); nr = q3.text_input("RSK", value=r0, key="pr_" + r["id"])
+            nd = q1.text_input("District", value=d0, key="pd_" + r["id"]); nt = q2.text_input("Taluk", value=t0, key="pt_" + r["id"]); nr = q3.text_input("RSK", value=r0, key="pr_" + r["id"])
             if st.button("Save place", key="pp_" + r["id"]):
-                try: L.set_load_place(S, r["id"], nt, nd, nr); act("load_place", r["id"]); st.toast("Saved", icon="✅"); st.rerun()
+                try: L.set_load_place(S, r["id"], nd, nt, nr); act("load_place", r["id"]); st.toast("Saved", icon="✅"); st.rerun()
                 except Exception as e: st.error("Could not save. (%s)" % str(e)[:160])
+        sg = L.rsk_cost(S, tcur, r0, skip_ref=ref) if (acur is None and r0 and tcur) else None
+        if sg: st.warning("Cost not set. Earlier trip of %s to RSK %s cost ₹%s (%s). Open 'Cost and transporter' below, check it and save." % (tcur, r0, L.money(sg[0]).replace("₹", ""), sg[1][8:] + "/" + sg[1][5:7]))
         with st.expander(head):
             tn = L.transporter_names(S); tk = "ut_" + r["id"]
             tsel = st.selectbox("Send this vehicle to transporter", tn, index=(tn.index(tcur) if tcur in tn else None), placeholder="Choose the transporter", key=tk)
-            camt = st.number_input("Transport cost for this round (0 = decide later)", min_value=0.0, value=float(acur or 0.0), step=100.0, format="%g", key="uc_" + r["id"])
+            camt = st.number_input("Transport cost for this round (0 = decide later)", min_value=0.0, value=float(acur if acur is not None else (sg[0] if sg else 0.0)), step=100.0, format="%g", key="uc_" + r["id"])
             if st.button("Save cost and transporter", key="us_" + r["id"], type="primary"):
                 if not tsel: st.error("Choose the transporter first.")
                 else:
