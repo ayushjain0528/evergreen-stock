@@ -12,7 +12,7 @@ import importlib
 import logic as L
 import wa
 import store as _store
-RELEASE = "2026-11-29-b"        # change on every release; it makes the app reload its own parts after an update
+RELEASE = "2026-11-30-a"        # change on every release; it makes the app reload its own parts after an update
 if getattr(L, "LOGIC_VERSION", None) != RELEASE or "Fleet" not in _store.SCHEMA:
     importlib.reload(_store); importlib.reload(L)
 from store import Store, LocalBackend, SheetsBackend, today, new_id, SCHEMA
@@ -859,10 +859,11 @@ def screen_sprinkler():
     with st.form("spl", clear_on_submit=True):
         sets = qty_box("Sets or farmers in this load (optional)")
         cost = st.number_input("Transport cost for this round (leave 0 to decide later)", min_value=0.0, value=0.0, step=100.0, format="%g")
-        note = st.text_input("Note (optional, e.g. taluk)")
+        dest = st.text_input("Taluk or destination (where this load is going)")
+        note = st.text_input("Note (optional)")
         if st.form_submit_button("Save load", type="primary"):
             if not (vp or "").strip(): st.error("Choose or type the vehicle first.")
-            elif run(L.add_load, ME, str(day), vp, rnd, sets or 0, note, ok="Load saved"):
+            elif run(L.add_load, ME, str(day), vp, rnd, sets or 0, note, dest, ok="Load saved"):
                 if cost > 0: L.set_freight(S, ME, L.trip_key(str(day), vp, int(rnd)), str(day), " ".join(vp.upper().split()), "Sprinkler", L.transporter_of(S, vp), cost)
                 st.rerun()
     td = date.today(); d1 = td.replace(day=1); d2 = td.replace(day=calendar.monthrange(td.year, td.month)[1])
