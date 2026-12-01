@@ -12,7 +12,7 @@ import importlib
 import logic as L
 import wa
 import store as _store
-RELEASE = "2026-12-01-b"        # change on every release; it makes the app reload its own parts after an update
+RELEASE = "2026-12-01-c"        # change on every release; it makes the app reload its own parts after an update
 if getattr(L, "LOGIC_VERSION", None) != RELEASE or "Fleet" not in _store.SCHEMA:
     importlib.reload(_store); importlib.reload(L)
 from store import Store, LocalBackend, SheetsBackend, today, new_id, SCHEMA
@@ -715,11 +715,15 @@ def screen_orders():
                 try: dv = date.fromisoformat(str(o["due"]))
                 except Exception: dv = date.today()
                 ed = e2.date_input("Needed by", value=dv, key="ed" + o["id"])
+                names_now = names.get(o["item_id"], "?")
+                newit = None
+                if st.checkbox("Customer changed the item (now: %s)" % names_now, key="ec" + o["id"]):
+                    newit = pick_item("oi" + o["id"], items, kinds=["finished"])
                 ep = st.text_input("Customer", value=" ".join(str(o["party"]).split()), key="ep" + o["id"])
                 en = st.text_input("Note", value=str(o["note"]).split(" [")[0], key="en" + o["id"])
                 if st.button("Save changes", key="es" + o["id"]):
                     try:
-                        if L.edit_order(S, ME, o["id"], qty=eq, due=str(ed), party=ep, note=en): act("order_edited", o["id"]); st.toast("Order updated", icon="✅")
+                        if L.edit_order(S, ME, o["id"], item_id=(newit["id"] if newit is not None else None), qty=eq, due=str(ed), party=ep, note=en): act("order_edited", o["id"]); st.toast("Order updated", icon="✅")
                         else: st.toast("Nothing changed")
                         st.rerun()
                     except L.Problem as e: st.error(str(e))
