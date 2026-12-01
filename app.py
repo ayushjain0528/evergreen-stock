@@ -12,7 +12,7 @@ import importlib
 import logic as L
 import wa
 import store as _store
-RELEASE = "2026-12-01-c"        # change on every release; it makes the app reload its own parts after an update
+RELEASE = "2026-12-01-d"        # change on every release; it makes the app reload its own parts after an update
 if getattr(L, "LOGIC_VERSION", None) != RELEASE or "Fleet" not in _store.SCHEMA:
     importlib.reload(_store); importlib.reload(L)
 from store import Store, LocalBackend, SheetsBackend, today, new_id, SCHEMA
@@ -533,6 +533,7 @@ def screen_dispatch():
     cart = st.session_state.setdefault("cart", [])
     _i, _m, _tab = load(); good = _tab.set_index("id")["good"].to_dict()
     def instock(iid): return L.f(good.get(iid, 0))
+    packs = items.set_index("id")["pack"].to_dict()
     if (party or "").strip():
         have = {c[0] for c in cart if c[4] == (party or "").strip()}
         pend = [o for o in L.open_orders_for(S, party.strip()) if o["item_id"] not in have]
@@ -541,19 +542,25 @@ def screen_dispatch():
             st.markdown("**Pending orders of %s.** Tick what goes on this vehicle." % party.strip())
             chosen = []
             for o in pend:
-                if st.checkbox("%s: pending %s %s (ordered %s, sent %s). In stock: %s" % (nm.get(o["item_id"], "?"), L.fmt(o["pending"]), un.get(o["item_id"], ""), L.fmt(L.f(o["qty"])), L.fmt(L.f(o.get("sent"))), L.fmt(instock(o["item_id"]))), value=True, key="pp_" + o["id"]): chosen.append(o)
+                if st.checkbox("%s: pending %s %s%s (ordered %s, sent %s). In stock: %s" % (nm.get(o["item_id"], "?"), L.fmt(o["pending"]), un.get(o["item_id"], ""), (" = " + L.bags_text(o["pending"], packs.get(o["item_id"], 0))) if L.bags_text(o["pending"], packs.get(o["item_id"], 0)) else "", L.fmt(L.f(o["qty"])), L.fmt(L.f(o.get("sent"))), L.fmt(instock(o["item_id"]))), value=True, key="pp_" + o["id"]): chosen.append(o)
             if chosen and st.button("➕ Add the ticked pending items to this vehicle (%d)" % len(chosen), key="pp_add"):
                 for o in chosen: cart.append((o["item_id"], float(o["pending"]), nm.get(o["item_id"], "?"), un.get(o["item_id"], ""), party.strip()))
                 dispatch_draft_save(cart); st.rerun()
     it = pick_item("disp", items, kinds=["finished"])
     if it is not None:
         _left = instock(it["id"]) - sum(c[1] for c in cart if c[0] == it["id"])
-        st.info("In stock: **%s %s**%s" % (L.fmt(instock(it["id"])), it["unit"], (" · %s left after what is already on this vehicle" % L.fmt(_left)) if any(c[0] == it["id"] for c in cart) else ""))
+        st.info("In stock: **%s %s**%s%s" % (L.fmt(instock(it["id"])), it["unit"], (" (%s)" % L.bags_text(instock(it["id"]), packs.get(it["id"], 0))) if L.bags_text(instock(it["id"]), packs.get(it["id"], 0)) else "", (" · %s left after what is already on this vehicle" % L.fmt(_left)) if any(c[0] == it["id"] for c in cart) else ""))
+    ipk = float(it["pack"]) if (it is not None and L.f(it.get("pack")) > 0) else 0.0
+    inbags = False
+    if ipk > 0:
+        inbags = st.radio("Quantity in", ["Bags (%g rolls in each)" % ipk, "Rolls"], horizontal=True, key="d_qu_" + it["id"]).startswith("Bags")
     with st.form("addline", clear_on_submit=True):
-        qty = qty_box("Quantity to load", unit=(it["unit"] if it is not None else ""))
+        qty = qty_box("Quantity to load", unit=("bags" if inbags else (it["unit"] if it is not None else "")))
         if st.form_submit_button("➕ Add to this vehicle"):
             if it is None or not qty: st.error("Choose an item and quantity.")
-            else: cart.append((it["id"], float(qty), it["name"], it["unit"], (party or "").strip())); dispatch_draft_save(cart); reset_picker("disp"); st.rerun()
+            else:
+                rolls = float(qty) * ipk if inbags else float(qty)
+                cart.append((it["id"], rolls, it["name"], it["unit"], (party or "").strip())); dispatch_draft_save(cart); reset_picker("disp"); st.rerun()
     if cart:
         st.markdown("**On this vehicle**")
         groups = []
@@ -563,7 +570,7 @@ def screen_dispatch():
             if len(groups) > 1 or gp: st.markdown("**→ %s**" % (gp or "(no customer named)"))
             for i, c in enumerate(cart):
                 if c[4] != gp: continue
-                a, b = st.columns([4, 1]); a.write("%s %s — %s  \n:%s[In stock: %s]" % (L.fmt(c[1]), c[3], c[2], "red" if c[1] > instock(c[0]) + 1e-9 else "gray", L.fmt(instock(c[0]))))
+                a, b = st.columns([4, 1]); _bt = L.bags_text(c[1], packs.get(c[0], 0)); a.write("%s %s%s — %s  \n:%s[In stock: %s]" % (L.fmt(c[1]), c[3], (" (%s)" % _bt) if _bt else "", c[2], "red" if c[1] > instock(c[0]) + 1e-9 else "gray", L.fmt(instock(c[0]))))
                 if b.button("✖", key="rm%d" % i): cart.pop(i); dispatch_draft_save(cart); st.rerun()
         neg = st.checkbox("Allow sending more than stock (admin only)", value=False) if IS_ADMIN else False
         tno = trip_no_pick(veh, str(ddate), "d_tno")
@@ -688,14 +695,16 @@ def screen_orders():
         party = L.OWN_STOCK if own else combo("Customer", parties, "o_party", "Type customer name")
         st.caption("Customised product that is not in the list? Pick 'Other (type it)' in Category, Brand or Item. It is added as a new product when you save the order, and then shows in To produce, Production and Dispatch.")
         it, new, unit = entry_picker("ord", items, tab, kinds=["finished"])
+        opk = float(it["pack"]) if (it is not None and L.f(it.get("pack")) > 0) else 0.0
+        obags = st.radio("Quantity in", ["Bags (%g rolls in each)" % opk, "Rolls"], horizontal=True, key="o_qu_" + it["id"]).startswith("Bags") if opk > 0 else False
         with st.form("ord", clear_on_submit=True):
-            qty = qty_box("Quantity ordered", unit=unit); due = st.date_input("Needed by", value=date.today() + timedelta(days=3)); note = st.text_input("Note (optional)")
+            qty = qty_box("Quantity ordered", unit=("bags" if obags else unit)); due = st.date_input("Needed by", value=date.today() + timedelta(days=3)); note = st.text_input("Note (optional)")
             if st.form_submit_button("Save order"):
                 if it is None and new is None: st.error("Choose the item first.")
                 elif not qty: st.error("Enter the quantity.")
                 else:
                     iid = resolve_item(it, new)
-                    if iid and run(L.add_order, ME, party or "", iid, qty, str(due), note, ok="Order saved"): reset_picker("ord"); st.rerun()
+                    if iid and run(L.add_order, ME, party or "", iid, (qty * opk if obags else qty), str(due), note, ok="Order saved"): reset_picker("ord"); st.rerun()
         st.markdown("**Open orders**")
         names = items.set_index("id")["name"].to_dict(); n = 0
         fl = {x["order_id"]: x for x in L.order_flow(S)}
@@ -1360,7 +1369,7 @@ def screen_fix():
     st.caption("Pick a saved entry and correct it. Nothing is deleted: the old value is written into the entry's note with your name.")
     names = {r["id"]: ("%s | %s" % (r["brand"], r["name"]) if r["brand"] and r["brand"].lower() != "evergreen" else r["name"]) for _, r in items.iterrows()}
     units = items.set_index("id")["unit"].to_dict()
-    t1, t2, t3, t4 = st.tabs(["Fix one entry", "Move many to another item", "Rename an item", "Fix an order"])
+    t1, t2, t3, t4, t5 = st.tabs(["Fix one entry", "Move many to another item", "Rename an item", "Fix an order", "Bag size"])
     TYPES = {"All": None, "Dispatch": ("dispatch",), "Production": ("production",), "Inward": ("inward",), "Stock added / opening": ("opening",), "Raw / waste": ("raw_in", "raw_use", "waste")}
     def pool(prefix):
         c1, c2 = st.columns(2); tp = c1.selectbox("Type", list(TYPES), key=prefix + "_t"); q = c2.text_input("Search (item, customer, vehicle)", key=prefix + "_q")
@@ -1476,6 +1485,23 @@ def screen_fix():
                     except Exception as e: st.error("Could not save. (%s)" % str(e)[:160])
     st.caption("Note: fixing a dispatch does not change the orders it ticked off. A return needs to be entered on the Returns screen.")
 
+
+    with t5:
+        st.caption("Pipes that are made in rolls but sold in bags: set how many rolls go in one bag. Stock stays in rolls. In Dispatch and Orders you can then type bags and the app works out the rolls.")
+        pk_items = items[items["unit"].str.lower() == "rolls"]
+        pi = pick_item("pk", pk_items, kinds=["finished"])
+        if pi is not None:
+            cur = L.f(pi.get("pack"))
+            st.info("%s: %s" % (names.get(pi["id"], pi["id"]), ("%g rolls per bag" % cur) if cur > 0 else "not sold in bags (no bag size)"))
+            npk = st.number_input("Rolls in one bag (0 = not sold in bags)", min_value=0.0, value=float(cur), step=1.0, format="%g", key="pk_v_" + pi["id"])
+            if st.button("Save bag size", type="primary", key="pk_save"):
+                try: L.set_item_pack(S, pi["id"], npk); act("item_pack", "%s %g" % (pi["id"], npk)); st.toast("Saved", icon="✅"); reset_picker("pk"); st.rerun()
+                except L.Problem as e: st.error(str(e))
+                except Exception as e: st.error("Could not save. (%s)" % str(e)[:160])
+        st.markdown("**Items sold in bags now**")
+        bagged = items[items["pack"] > 0]
+        if bagged.empty: st.caption("None yet.")
+        else: df_share("Bag sizes", pd.DataFrame({"Item": [names.get(i, i) for i in bagged["id"]], "Rolls per bag": bagged["pack"].tolist()}))
 
 def wa_draft_done():
     t = st.session_state.get("wa_txt")

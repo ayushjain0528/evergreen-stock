@@ -26,7 +26,7 @@ def make_slip(load):
         data = [["#", "Item", "Qty", "Unit"]]; tot = 0.0
         for i, ln in enumerate(lines, 1):
             nm = (ln["brand"] + " | " if ln["brand"] and ln["brand"].lower() != "evergreen" else "") + ln["name"]
-            data.append([str(i), Paragraph(nm.replace("&", "&amp;"), cell), _fmt(ln["qty"]), ln["unit"]]); tot += ln["qty"]
+            data.append([str(i), Paragraph(nm.replace("&", "&amp;"), cell), _fmt(ln["qty"]), Paragraph(ln["unit"] + (("<br/><font size=7.5>(%s)</font>" % ln["bags"]) if ln.get("bags") else ""), cell)]); tot += ln["qty"]
         data.append(["", "Total quantity", _fmt(tot), ""])
         t = Table(data, colWidths=[8 * mm, 78 * mm, 18 * mm, 16 * mm], repeatRows=1)
         t.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), .5, colors.black), ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#E8F5E9")), ("FONTSIZE", (0, 0), (-1, -1), 9),

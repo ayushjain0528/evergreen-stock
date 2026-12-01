@@ -5,7 +5,7 @@ import pandas as pd
 from store import SCHEMA, new_id, stamp, today, hash_pin, check_hash, token_hash, new_token, now
 from datetime import timedelta, date as _date
 
-LOGIC_VERSION = "2026-12-01-c"
+LOGIC_VERSION = "2026-12-01-d"
 BUCKETS = ["good", "hold", "bgrade", "recycle", "scrap"]
 BUCKET_NAME = {"good": "Good stock", "hold": "On hold (returns)", "bgrade": "B-grade", "recycle": "To recycle", "scrap": "Scrap"}
 ROLES = ["admin", "supervisor", "operator", "loader", "sales"]
@@ -34,10 +34,36 @@ def money(v):
     return "₹" + sg + s
 
 # ---------- reading ----------
+def pack_of(it):
+    """Rolls in one bag for this item (0 = not sold in bags). Only for items counted in rolls. Taken from the Pack column, else from a spec such as '8rolls each'."""
+    try:
+        if str(it["unit"]).strip().lower() != "rolls": return 0.0
+        p = f(it.get("pack") if hasattr(it, "get") else it["pack"])
+        if p > 0: return p
+        m = re.search(r"(\d+)\s*rolls?\s*each", "%s %s" % (it["item"], it["spec"]), re.I)
+        return float(m.group(1)) if m else 0.0
+    except Exception:
+        return 0.0
+
+def bags_text(qty, pack):
+    """'23 bags + 5 rolls' for a quantity of rolls (empty if the item has no bag size or less than one bag)."""
+    q = f(qty); p = f(pack)
+    if p <= 0 or q < p - 1e-9: return ""
+    n = int((q + 1e-9) // p); r = q - n * p
+    return "%d bag%s" % (n, "" if n == 1 else "s") + ((" + %s roll%s" % (fmt(r), "" if abs(r - 1) < 1e-9 else "s")) if r > 1e-9 else "")
+
+def set_item_pack(store, item_id, pack):
+    it = next((x for x in store.rows("Items") if x["id"] == item_id), None)
+    if not it: raise Problem("Item not found.")
+    p = f(pack)
+    if p < 0: raise Problem("Rolls per bag cannot be negative.")
+    row = dict(it); row["pack"] = (round(p, 3) if p > 0 else ""); store.update("Items", it["_r"], row)
+
 def items_df(rows, active_only=True):
     df = pd.DataFrame(rows, columns=SCHEMA["Items"] + ["_r"])
     for c in ("price", "min_level", "std_weight"): df[c] = df[c].map(f)
     df["subcategory"] = df["subcategory"].fillna("").astype(str).str.strip()
+    df["pack"] = df.apply(lambda r: pack_of(r), axis=1)
     df["active"] = df["active"].astype(str).isin(["1", "True", "true", "1.0"])
     if active_only: df = df[df["active"]]
     df["name"] = (df["item"].str.strip() + " " + df["spec"].str.strip()).str.strip()
@@ -359,7 +385,7 @@ def dispatch_load(store, ref):
     drops = {}
     for m in ms:
         it = its.get(m["item_id"], {})
-        drops.setdefault(m["party"], []).append(dict(brand=it.get("brand", ""), name=(it.get("item", "") + " " + it.get("spec", "")).strip(), unit=it.get("unit", ""), qty=-f(m["qty"])))
+        drops.setdefault(m["party"], []).append(dict(brand=it.get("brand", ""), name=(it.get("item", "") + " " + it.get("spec", "")).strip(), unit=it.get("unit", ""), qty=-f(m["qty"]), bags=bags_text(-f(m["qty"]), pack_of(it)) if it else ""))
     m0 = ms[0]
     return dict(ref=trip, date=m0["date"], vehicle=m0["vehicle"], user=m0["user"], note=m0["note"], drops=list(drops.items()),
                 party=", ".join(p for p in drops if p), lines=[l for v in drops.values() for l in v])
