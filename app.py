@@ -12,7 +12,7 @@ import importlib
 import logic as L
 import wa
 import store as _store
-RELEASE = "2026-12-01-d"        # change on every release; it makes the app reload its own parts after an update
+RELEASE = "2026-12-01-e"        # change on every release; it makes the app reload its own parts after an update
 if getattr(L, "LOGIC_VERSION", None) != RELEASE or "Fleet" not in _store.SCHEMA:
     importlib.reload(_store); importlib.reload(L)
 from store import Store, LocalBackend, SheetsBackend, today, new_id, SCHEMA
@@ -1603,7 +1603,42 @@ def screen_wa():
         else: wa_review(parsed, "wp" + hashlib.md5((kind + txt).encode()).hexdigest()[:6])
 
 
-SCREENS = {"Sprinkler loads": screen_sprinkler, "Summary": screen_summary, "Transport": screen_transport, "Customers": screen_customers, "Stock": screen_stock, "Inward": screen_inward, "Add Stock": screen_addstock, "Production": screen_production, "Dispatch": screen_dispatch, "WhatsApp": screen_wa, "Orders": screen_orders, "Returns": screen_returns,
+def screen_daybook():
+    st.subheader("Day book")
+    st.caption("Everything that happened on a day: production, dispatch, inward, returns, counts, orders taken and sprinkler loads, in the order they were entered.")
+    td = date.today(); c1, c2 = st.columns(2)
+    d1 = c1.date_input("From", value=td, max_value=td, key="db_d1"); d2 = c2.date_input("To", value=d1, min_value=d1, max_value=td, key="db_d2_%s" % d1)
+    fl = st.multiselect("Show only", ["Production", "Dispatch", "Inward", "Returns", "Count / fixes", "Orders taken", "Sprinkler loads", "Other"], default=[], placeholder="Everything", key="db_f")
+    rows = L.day_book(S, str(d1), str(d2), KIND)
+    def grp(r):
+        if r["kind"] == "order": return "Orders taken"
+        if r["kind"] == "load": return "Sprinkler loads"
+        w = r["what"]
+        if w.startswith("Production"): return "Production"
+        if w.startswith("Dispatch"): return "Dispatch"
+        if w.startswith("Inward"): return "Inward"
+        if w.startswith("Return"): return "Returns"
+        if w.startswith("Count"): return "Count / fixes"
+        return "Other"
+    if fl: rows = [r for r in rows if grp(r) in fl]
+    live = [r for r in rows if not r["void"]]
+    if not rows: st.info("Nothing was entered in this period."); return
+    cnt = {}
+    for r in live: cnt[grp(r)] = cnt.get(grp(r), 0) + 1
+    st.write(" · ".join("**%s** %d" % (k, v) for k, v in sorted(cnt.items())) + ((" · %d cancelled" % (len(rows) - len(live))) if len(rows) != len(live) else ""))
+    multi = d1 != d2
+    heads = ["Time", "What", "Item", "In", "Out", "Details"]; tbl = []
+    for r in rows:
+        when = (r["date"][5:] + " " if multi else "") + r["time"]
+        det = " · ".join(x for x in [r["who"], r["note"], "by " + r["by"] if r["by"] else ""] if x) + (" [CANCELLED]" if r["void"] else "")
+        tbl.append((when, r["what"], r["item"] + ((" (" + r["unit"] + ")") if r["unit"] else ""), L.fmt(r["qin"]) if r["qin"] else "", L.fmt(r["qout"]) if r["qout"] else "", det))
+    sub = d1.strftime("%d %b %Y") + ("" if not multi else " to " + d2.strftime("%d %b %Y"))
+    share_table("Day book", heads, tbl, num={3, 4}, sub=sub, w0="13%")
+    table_pdf_button("Day book", sub, heads, tbl, {3, 4}, "db_pdf", [20 * 2.83, 26 * 2.83, 52 * 2.83, 14 * 2.83, 14 * 2.83, 56 * 2.83])
+    st.download_button("Download (CSV)", pd.DataFrame(tbl, columns=heads).to_csv(index=False).encode(), "daybook-%s.csv" % d1, "text/csv", key="db_csv")
+
+
+SCREENS = {"Day book": screen_daybook, "Sprinkler loads": screen_sprinkler, "Summary": screen_summary, "Transport": screen_transport, "Customers": screen_customers, "Stock": screen_stock, "Inward": screen_inward, "Add Stock": screen_addstock, "Production": screen_production, "Dispatch": screen_dispatch, "WhatsApp": screen_wa, "Orders": screen_orders, "Returns": screen_returns,
            "Raw & Waste": screen_raw, "Count": screen_count, "Reports": screen_reports, "Fix entries": screen_fix, "Admin": screen_admin}
 
 st.markdown('<div class="eg-hero"><div><div class="t">🌿 Evergreen Stock%s</div><div class="s">Evergreen Irrigation · %s</div></div><div class="pill">%s</div></div>' % ("" if LIVE else " · TRIAL", date.today().strftime("%a, %d %b %Y"), html.escape(str(ME))), unsafe_allow_html=True)

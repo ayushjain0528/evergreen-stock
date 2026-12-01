@@ -5,13 +5,13 @@ import pandas as pd
 from store import SCHEMA, new_id, stamp, today, hash_pin, check_hash, token_hash, new_token, now
 from datetime import timedelta, date as _date
 
-LOGIC_VERSION = "2026-12-01-d"
+LOGIC_VERSION = "2026-12-01-e"
 BUCKETS = ["good", "hold", "bgrade", "recycle", "scrap"]
 BUCKET_NAME = {"good": "Good stock", "hold": "On hold (returns)", "bgrade": "B-grade", "recycle": "To recycle", "scrap": "Scrap"}
 ROLES = ["admin", "supervisor", "operator", "loader", "sales"]
 NAV = {
-    "admin":      ["Stock", "Production", "Dispatch", "Orders", "Customers", "Inward", "Add Stock", "WhatsApp", "Returns", "Raw & Waste", "Count", "Transport", "Sprinkler loads", "Summary", "Reports", "Fix entries", "Admin"],
-    "supervisor": ["Stock", "Production", "Dispatch", "Orders", "Customers", "Inward", "Add Stock", "WhatsApp", "Returns", "Raw & Waste", "Count", "Transport", "Sprinkler loads", "Summary", "Reports", "Fix entries"],
+    "admin":      ["Stock", "Production", "Dispatch", "Orders", "Customers", "Inward", "Add Stock", "WhatsApp", "Returns", "Raw & Waste", "Count", "Transport", "Sprinkler loads", "Day book", "Summary", "Reports", "Fix entries", "Admin"],
+    "supervisor": ["Stock", "Production", "Dispatch", "Orders", "Customers", "Inward", "Add Stock", "WhatsApp", "Returns", "Raw & Waste", "Count", "Transport", "Sprinkler loads", "Day book", "Summary", "Reports", "Fix entries"],
     "operator":   ["Stock", "Production", "Inward", "Add Stock", "Raw & Waste", "Count"],
     "loader":     ["Stock", "Dispatch", "Customers", "Inward", "Returns"],
     "sales":      ["Stock", "Orders", "Customers", "Returns"],
@@ -762,14 +762,38 @@ def sync_register(store):
 
 
 # ---------- daily backup, today's movement ----------
-BACKUP_DAYS = 7
+BACKUP_DAYS = 30
 def backup_now(store, day):
-    """A dated tab 'Backup YYYY-MM-DD' with Items, Moves, Orders, Freight and Fleet as they are now. One new tab a day; only the last BACKUP_DAYS days are kept."""
+    """A dated tab 'Backup YYYY-MM-DD' with Items, Moves, Orders, Freight, Fleet, Loads and Lists as they are now. One new tab a day; only the last BACKUP_DAYS days are kept."""
     rows = [["BACKUP", day, stamp()]]
-    for t in ("Items", "Moves", "Orders", "Freight", "Fleet"):
+    for t in ("Items", "Moves", "Orders", "Freight", "Fleet", "Loads", "Lists"):
         rows += [[], [t.upper()], SCHEMA[t]] + [[r.get(c, "") for c in SCHEMA[t]] for r in store.rows(t)]
     store.b.replace_tab("Backup " + day, rows, header_rows=1)
     store.b.prune_tabs("Backup", BACKUP_DAYS)
+
+def day_book(store, d1, d2, kinds_names):
+    """Everything that happened between two dates, like a day book: stock movements, orders taken, sprinkler loads. Oldest first. kinds_names maps a movement type to its label."""
+    items = items_df(store.rows("Items"), False).set_index("id"); out = []
+    def nm(iid):
+        r = items.loc[iid] if iid in items.index else None
+        return ((r["brand"] + " " + r["name"]).strip() if r is not None else str(iid)), (r["unit"] if r is not None else "")
+    for m in store.rows("Moves"):
+        if not (d1 <= str(m["date"]) <= d2): continue
+        n, u = nm(m["item_id"]); q = f(m["qty"]); void = str(m["void"]) in ("1", "True", "true", "1.0")
+        who = " · ".join(x for x in [" ".join(str(m["party"]).split()), m["vehicle"], ("Shift " + m["shift"]) if m["shift"] else "", m["machine"]] if x)
+        if m["bucket"] != "good": who = (who + " " if who else "") + "[%s]" % m["bucket"]
+        out.append(dict(date=str(m["date"]), time=str(m["ts"])[11:16], what=kinds_names.get(m["type"], m["type"]), item=n, unit=u, qin=q if q > 0 else 0.0, qout=-q if q < 0 else 0.0,
+                        who=who, by=m["user"], note=str(m["note"]).split(" [")[0], void=void, kind="stock", sort=str(m["ts"])))
+    for o in store.rows("Orders"):
+        if not (d1 <= str(o["date"]) <= d2): continue
+        n, u = nm(o["item_id"])
+        out.append(dict(date=str(o["date"]), time=str(o["ts"])[11:16], what="Order taken", item=n, unit=u, qin=0.0, qout=0.0, who=" ".join(str(o["party"]).split()) + " · ordered %s %s, needed by %s" % (fmt(f(o["qty"])), u, str(o["due"])[5:]),
+                        by=o["user"], note=str(o["note"]).split(" [")[0], void=str(o["status"]) == "cancelled", kind="order", sort=str(o["ts"])))
+    for ld in store.rows("Loads"):
+        if not (d1 <= str(ld["date"]) <= d2): continue
+        out.append(dict(date=str(ld["date"]), time=str(ld["ts"])[11:16], what="Sprinkler load", item="", unit="", qin=0.0, qout=0.0,
+                        who=" · ".join(x for x in [ld["vehicle"], "round %s" % ld["round"], ("%s sets" % fmt(ld["sets"])) if f(ld["sets"]) > 0 else "", place_text(ld["note"])] if x), by=ld["user"], note="", void=str(ld["void"]) in ("1", "True", "true"), kind="load", sort=str(ld["ts"])))
+    return sorted(out, key=lambda x: (x["date"], x["sort"]))
 
 def today_movement(items_rows, moves_rows, day=None):
     day = day or today(); items = items_df(items_rows, False).set_index("id"); mv = moves_df(moves_rows)
