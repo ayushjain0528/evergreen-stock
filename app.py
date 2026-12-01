@@ -12,7 +12,7 @@ import importlib
 import logic as L
 import wa
 import store as _store
-RELEASE = "2026-12-01-a"        # change on every release; it makes the app reload its own parts after an update
+RELEASE = "2026-12-01-b"        # change on every release; it makes the app reload its own parts after an update
 if getattr(L, "LOGIC_VERSION", None) != RELEASE or "Fleet" not in _store.SCHEMA:
     importlib.reload(_store); importlib.reload(L)
 from store import Store, LocalBackend, SheetsBackend, today, new_id, SCHEMA
@@ -706,7 +706,23 @@ def screen_orders():
                                                          (" · **sent %s, pending %s**" % (L.fmt(L.f(o.get("sent"))), L.fmt(L.f(o["qty"]) - L.f(o.get("sent"))))) if L.f(o.get("sent")) > 0 else "")
                                                          + ((" · ✅ ready" if fl[o["id"]]["to_make"] <= 1e-9 else (" · 🟡 %s ready, %s to make" % (L.fmt(fl[o["id"]]["ready"]), L.fmt(fl[o["id"]]["to_make"]))) if fl[o["id"]]["ready"] > 1e-9 else " · 🔴 to make") if o["id"] in fl else ""))
             if c2.button("Done", key="od" + o["id"]): L.set_order_status(S, o["id"], "done"); act("order_done", o["id"]); st.rerun()
-            if c3.button("Drop", key="oc" + o["id"]): L.set_order_status(S, o["id"], "cancelled"); act("order_dropped", o["id"]); st.rerun()
+            with c3.popover("Cancel"):
+                st.write("Cancel this order? It will leave To produce and Ready to dispatch. Stock is not changed.")
+                if st.button("Yes, cancel order", key="oc" + o["id"], type="primary"): L.set_order_status(S, o["id"], "cancelled"); act("order_dropped", o["id"]); st.rerun()
+            with st.expander("Edit this order"):
+                e1, e2 = st.columns(2)
+                eq = e1.number_input("Quantity ordered (not below what is sent)", min_value=float(L.f(o.get("sent"))), value=float(L.f(o["qty"])), step=1.0, format="%g", key="eq" + o["id"])
+                try: dv = date.fromisoformat(str(o["due"]))
+                except Exception: dv = date.today()
+                ed = e2.date_input("Needed by", value=dv, key="ed" + o["id"])
+                ep = st.text_input("Customer", value=" ".join(str(o["party"]).split()), key="ep" + o["id"])
+                en = st.text_input("Note", value=str(o["note"]).split(" [")[0], key="en" + o["id"])
+                if st.button("Save changes", key="es" + o["id"]):
+                    try:
+                        if L.edit_order(S, ME, o["id"], qty=eq, due=str(ed), party=ep, note=en): act("order_edited", o["id"]); st.toast("Order updated", icon="✅")
+                        else: st.toast("Nothing changed")
+                        st.rerun()
+                    except L.Problem as e: st.error(str(e))
         if not n: st.caption("None open.")
 
 
