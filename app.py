@@ -12,7 +12,7 @@ import importlib
 import logic as L
 import wa
 import store as _store
-RELEASE = "2026-11-30-d"        # change on every release; it makes the app reload its own parts after an update
+RELEASE = "2026-12-01-a"        # change on every release; it makes the app reload its own parts after an update
 if getattr(L, "LOGIC_VERSION", None) != RELEASE or "Fleet" not in _store.SCHEMA:
     importlib.reload(_store); importlib.reload(L)
 from store import Store, LocalBackend, SheetsBackend, today, new_id, SCHEMA
@@ -648,7 +648,7 @@ def df_share(title, df, sub="", bold=(), w0=None, cap=None):
 def screen_orders():
     items, _, tab = load()
     st.subheader("Orders")
-    a, b = st.tabs(["To produce", "Orders"])
+    a, rd, dn, b = st.tabs(["To produce", "Ready to dispatch", "Dispatched", "Orders"])
     with a:
         tp = L.to_produce(S)
         if tp.empty: st.info("No open orders.")
@@ -664,6 +664,24 @@ def screen_orders():
                 share_table("Pending orders by customer", ["Customer", "Item", "Pending", "By"], rows, num={2}, sub=date.today().strftime("%d %b %Y"))
                 table_pdf_button("Pending orders by customer", date.today().strftime("%d %b %Y"), ["Customer", "Item", "Pending", "By"], rows, {2}, "tp_cust", [45 * 2.83, 85 * 2.83, 32 * 2.83, 20 * 2.83])
             st.caption("The whole list is on one page. Take a screenshot to share it.")
+    with rd:
+        flow = L.order_flow(S); ready = [x for x in flow if x["ready"] > 1e-9]
+        st.caption("Stock goes to the oldest order first (first come, first served). As you add production it moves orders here by itself. If another customer takes the stock, the older order moves back to To produce.")
+        if not ready: st.info("Nothing is ready to dispatch right now.")
+        else:
+            rows = [(x["customer"], "%s\n%s" % (x["item"], x["category"]), "%s %s" % (L.fmt(x["ready"]), x["unit"]), ("short %s" % L.fmt(x["to_make"])) if x["to_make"] > 1e-9 else "full", x["date"][5:]) for x in sorted(ready, key=lambda x: (x["customer"].lower(), x["date"]))]
+            share_table("Ready to dispatch", ["Customer", "Item", "Ready", "Order", "Ordered"], rows, num={2}, bold={2}, sub=date.today().strftime("%d %b %Y"), w0="30%")
+            table_pdf_button("Ready to dispatch", date.today().strftime("%d %b %Y"), ["Customer", "Item", "Ready", "Order", "Ordered"], rows, {2}, "rd_pdf", [45 * 2.83, 75 * 2.83, 25 * 2.83, 20 * 2.83, 17 * 2.83])
+            st.caption("'full' = the whole pending quantity of that order is ready. 'short N' = N more still has to be made.")
+    with dn:
+        flow = L.order_flow(S); part = [x for x in flow if x["sent"] > 1e-9]
+        st.markdown("**Partly dispatched (balance still pending)**")
+        if part: df_share("Partly dispatched", pd.DataFrame([dict(Customer=x["customer"], Item=x["item"] + "\n" + x["category"], Sent=x["sent"], Pending=x["pending"], Ordered_on=x["date"][5:]) for x in part]).rename(columns={"Ordered_on": "Ordered"}))
+        else: st.caption("None.")
+        st.markdown("**Completed (last 30 days)**")
+        cm = L.completed_orders(S, 30)
+        if cm: df_share("Completed orders", pd.DataFrame([dict(Customer=x["customer"], Item=x["item"], Sent="%s %s" % (L.fmt(x["sent"]), x["unit"]), Done=x["done_on"][5:], Ordered=x["ordered_on"][5:]) for x in cm]))
+        else: st.caption("Nothing completed in the last 30 days.")
     with b:
         parties = L.all_parties(S)
         own = st.checkbox("Just for our own stock (safety stock, no customer)", key="o_own")
@@ -680,11 +698,13 @@ def screen_orders():
                     if iid and run(L.add_order, ME, party or "", iid, qty, str(due), note, ok="Order saved"): reset_picker("ord"); st.rerun()
         st.markdown("**Open orders**")
         names = items.set_index("id")["name"].to_dict(); n = 0
+        fl = {x["order_id"]: x for x in L.order_flow(S)}
         for o in reversed(S.rows("Orders")):
             if o["status"] != "open": continue
             n += 1
             c1, c2, c3 = st.columns([4, 1, 1]); c1.write("**%s** — %s %s  \n%s · needed by %s%s" % (o["party"], L.fmt(o["qty"]), names.get(o["item_id"], "?"), o["user"], o["due"],
-                                                         (" · **sent %s, pending %s**" % (L.fmt(L.f(o.get("sent"))), L.fmt(L.f(o["qty"]) - L.f(o.get("sent"))))) if L.f(o.get("sent")) > 0 else ""))
+                                                         (" · **sent %s, pending %s**" % (L.fmt(L.f(o.get("sent"))), L.fmt(L.f(o["qty"]) - L.f(o.get("sent"))))) if L.f(o.get("sent")) > 0 else "")
+                                                         + ((" · ✅ ready" if fl[o["id"]]["to_make"] <= 1e-9 else (" · 🟡 %s ready, %s to make" % (L.fmt(fl[o["id"]]["ready"]), L.fmt(fl[o["id"]]["to_make"]))) if fl[o["id"]]["ready"] > 1e-9 else " · 🔴 to make") if o["id"] in fl else ""))
             if c2.button("Done", key="od" + o["id"]): L.set_order_status(S, o["id"], "done"); act("order_done", o["id"]); st.rerun()
             if c3.button("Drop", key="oc" + o["id"]): L.set_order_status(S, o["id"], "cancelled"); act("order_dropped", o["id"]); st.rerun()
         if not n: st.caption("None open.")

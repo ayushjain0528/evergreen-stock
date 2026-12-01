@@ -5,7 +5,7 @@ import pandas as pd
 from store import SCHEMA, new_id, stamp, today, hash_pin, check_hash, token_hash, new_token, now
 from datetime import timedelta, date as _date
 
-LOGIC_VERSION = "2026-11-30-d"
+LOGIC_VERSION = "2026-12-01-a"
 BUCKETS = ["good", "hold", "bgrade", "recycle", "scrap"]
 BUCKET_NAME = {"good": "Good stock", "hold": "On hold (returns)", "bgrade": "B-grade", "recycle": "To recycle", "scrap": "Scrap"}
 ROLES = ["admin", "supervisor", "operator", "loader", "sales"]
@@ -439,6 +439,43 @@ def to_produce(store):
         cust = ", ".join("%s (%s)" % (k, fmt(v)) for k, v in sorted(who[iid].items(), key=lambda kv: -kv[1]))
         rows.append(dict(id=iid, category=st.loc[iid, "category"], item=st.loc[iid, "name"], brand=st.loc[iid, "brand"], unit=st.loc[iid, "unit"], customers=cust, ordered=n, in_stock=have, to_make=max(0.0, n - have)))
     return pd.DataFrame(rows, columns=["id", "category", "item", "brand", "unit", "customers", "ordered", "in_stock", "to_make"]).sort_values("to_make", ascending=False)
+
+def order_flow(store):
+    """First come, first served. Every open order line gets how much of it can go today from stock (ready) and how much still has to be made.
+    Stock of an item is shared out to its open orders oldest first, so when a later order takes stock, the older order drops back to To produce by itself.
+    Returns (lines, items) where each line is a dict(order_id, date, due, customer, category, item, unit, ordered, sent, pending, ready, to_make, stock)."""
+    items = items_df(store.rows("Items"), False); st = stock_table(items, moves_df(store.rows("Moves"))).set_index("id"); it = items.set_index("id")
+    left = {iid: max(0.0, float(st.loc[iid, "good"])) for iid in st.index}
+    lines = []
+    for o in sorted([x for x in store.rows("Orders") if x["status"] == "open"], key=lambda r: (str(r["date"]), str(r["ts"]))):
+        party = " ".join(str(o["party"]).split()) or "(no customer)"
+        if party == OWN_STOCK: continue
+        pend = f(o["qty"]) - f(o.get("sent"))
+        if pend <= 1e-9 or o["item_id"] not in it.index: continue
+        have = left.get(o["item_id"], 0.0); ready = min(pend, have); left[o["item_id"]] = have - ready
+        r = it.loc[o["item_id"]]
+        lines.append(dict(order_id=o["id"], date=str(o["date"]), due=str(o["due"]), customer=party, category=r["category"], item=(r["brand"] + " " + r["name"]).strip(), unit=r["unit"],
+                          ordered=f(o["qty"]), sent=f(o.get("sent")), pending=pend, ready=ready, to_make=pend - ready, item_id=o["item_id"]))
+    return lines
+
+def last_dispatch_date(store, party, item_id):
+    best = ""
+    for m in store.rows("Moves"):
+        if m["type"] == "dispatch" and m["item_id"] == item_id and str(m["void"]) not in ("1", "True", "true", "1.0") and m["bucket"] == "good" and party_match(m["party"], party): best = max(best, str(m["date"]))
+    return best
+
+def completed_orders(store, days=30):
+    """Orders finished (everything sent) in roughly the last N days, newest first."""
+    items = items_df(store.rows("Items"), False).set_index("id"); out = []
+    cut = (_date.fromisoformat(today()) - timedelta(days=days)).isoformat()
+    for o in store.rows("Orders"):
+        if o["status"] != "done": continue
+        r = items.loc[o["item_id"]] if o["item_id"] in items.index else None
+        ld = last_dispatch_date(store, o["party"], o["item_id"])
+        if (ld or str(o["date"])) < cut: continue
+        out.append(dict(customer=" ".join(str(o["party"]).split()), item=(r["brand"] + " " + r["name"]).strip() if r is not None else o["item_id"], unit=r["unit"] if r is not None else "",
+                        ordered=f(o["qty"]), sent=f(o.get("sent")), ordered_on=str(o["date"]), done_on=ld))
+    return sorted(out, key=lambda x: (x["done_on"], x["ordered_on"]), reverse=True)
 
 def pending_orders(store, party=None):
     """Every open order with something still to send: customer, category, item, pending, needed-by and days left (negative = late)."""
