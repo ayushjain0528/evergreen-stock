@@ -12,7 +12,7 @@ import importlib
 import logic as L
 import wa
 import store as _store
-RELEASE = "2026-12-01-e"        # change on every release; it makes the app reload its own parts after an update
+RELEASE = "2026-12-01-f"        # change on every release; it makes the app reload its own parts after an update
 if getattr(L, "LOGIC_VERSION", None) != RELEASE or "Fleet" not in _store.SCHEMA:
     importlib.reload(_store); importlib.reload(L)
 from store import Store, LocalBackend, SheetsBackend, today, new_id, SCHEMA
@@ -134,7 +134,7 @@ QUIET = {"make_user", "set_pin", "login"}      # never write PINs into the log
 def act(action, detail="", result="ok", t0=None):
     """Record one activity (who, where, what, how long) in the Log tab. Never breaks the app."""
     try:
-        S.log(st.session_state.get("me", ""), st.session_state.get("role", ""), action, st.session_state.get("page", ""), detail, result, int((time.time() - t0) * 1000) if t0 else "")
+        S.log(st.session_state.get("me", ""), st.session_state.get("role", ""), action, st.session_state.get("_lastpage", ""), detail, result, int((time.time() - t0) * 1000) if t0 else "")
     except Exception:
         pass
 
@@ -231,10 +231,10 @@ def load():
     items = L.items_df(S.rows("Items")); moves = L.moves_df(S.rows("Moves"))
     return items, moves, L.stock_table(items, moves)
 
-def pick_item(pre, items, kinds=None, label=None):
+def pick_item(pre, items, kinds=None, label=None, rtypes=None):
     """Same Category > Brand > Item pick as everywhere else (no 'Other'). Returns the item row or None."""
     _, _, tab = load()
-    it, _, _ = entry_picker(pre, items, tab, kinds, allow_new=False)
+    it, _, _ = entry_picker(pre, items, tab, kinds, allow_new=False, rtypes=rtypes)
     return it
 
 
@@ -331,14 +331,34 @@ def screen_stock():
     st.caption("%d items shown. Other places stock can sit: B-grade %s · To recycle %s · Scrap %s" % (len(out), L.fmt(tab["bgrade"].sum()), L.fmt(tab["recycle"].sum()), L.fmt(tab["scrap"].sum())))
 
 
-def entry_picker(pre, items, tab, kinds=None, allow_new=True):
+def entry_picker(pre, items, tab, kinds=None, allow_new=True, rtypes=None):
     """Category > Brand > Item. Category and brand stay selected after a save; only the item resets.
     With allow_new, each list ends with 'Other (type it)'. Returns (item_row or None, new_item dict or None, unit text)."""
     ver = st.session_state.setdefault(pre + "_ver", 0); k = lambda n: "%s_%s_%d" % (pre, n, ver); ks = lambda n: "%s_%s" % (pre, n)
     OTHER = "Other (type it)"; extra = [OTHER] if allow_new else []
     if kinds is not None: items = items[items["kind"].isin(kinds)]
+    # fast path: one search box (type a size or brand) and this person's recent items as one-tap chips
+    def _lab(r): return "%s | %s  (%s)" % (r["brand"], r["name"], r["category"])
+    qlabels = {}
+    for i in items.index:
+        lab = _lab(items.loc[i])
+        while lab in qlabels: lab += " ·"
+        qlabels[lab] = i
+    byid = {items.loc[i, "id"]: lab for lab, i in qlabels.items()}
+    rec = []
+    for m in reversed(S.rows("Moves")[-600:]):
+        if m["user"] == ME and m["item_id"] in byid and (rtypes is None or m["type"] in rtypes) and byid[m["item_id"]] not in rec: rec.append(byid[m["item_id"]])
+        if len(rec) >= 6: break
+    chip = None
+    if rec: chip = st.pills("Recent items (tap one)", rec, selection_mode="single", key=k("rp"), format_func=lambda x: x.split("  (")[0].replace(" | ", " "))
+    qpick = st.selectbox("Find item: type size or brand", list(qlabels), index=None, placeholder="e.g. 8mil 700 or rain pipe 20mm", key=k("q"))
+    fast = qpick or chip
+    if fast and fast in qlabels:
+        it = items.loc[qlabels[fast]]
+        st.info("**%s %s**   ·   Unit: **%s**   ·   Now in stock: **%s**" % (it["brand"], it["name"], it["unit"], L.fmt(float(tab.loc[tab["id"] == it["id"], "good"].iloc[0]))))
+        return it, None, it["unit"]
     cats = [c for c in L.categories(S.rows("Items"), S.rows("Lists")) if c in set(items["category"])]
-    cat = st.selectbox("Category", cats + extra, index=None, placeholder="Choose category", key=ks("c"))
+    cat = st.selectbox("Or choose by category", cats + extra, index=None, placeholder="Choose category", key=ks("c"))
     if cat == OTHER: cat = st.text_input("Type the new category", key=ks("ct")).strip()
     brand = None
     if cat:
@@ -461,7 +481,7 @@ def screen_production():
     PK = ["p_qty", "p_shift", "p_mach", "p_note"]
     draft_restore("production", ["prod"]); draft_banner("production", PK, "prod")
     st.caption("Making something that is not in the list yet? Pick 'Other (type it)' in Category, Brand or Item. It is added as a new product when you save.")
-    it, new, unit = entry_picker("prod", items, tab, kinds=["finished"])
+    it, new, unit = entry_picker("prod", items, tab, kinds=["finished"], rtypes=("production",))
     machines = L.list_values(S.rows("Lists"), "machine")
     qty = qty_box("Quantity made", key="p_qty", unit=unit)
     a, b, c = st.columns(3)
@@ -546,7 +566,7 @@ def screen_dispatch():
             if chosen and st.button("➕ Add the ticked pending items to this vehicle (%d)" % len(chosen), key="pp_add"):
                 for o in chosen: cart.append((o["item_id"], float(o["pending"]), nm.get(o["item_id"], "?"), un.get(o["item_id"], ""), party.strip()))
                 dispatch_draft_save(cart); st.rerun()
-    it = pick_item("disp", items, kinds=["finished"])
+    it = pick_item("disp", items, kinds=["finished"], rtypes=("dispatch",))
     if it is not None:
         _left = instock(it["id"]) - sum(c[1] for c in cart if c[0] == it["id"])
         st.info("In stock: **%s %s**%s%s" % (L.fmt(instock(it["id"])), it["unit"], (" (%s)" % L.bags_text(instock(it["id"]), packs.get(it["id"], 0))) if L.bags_text(instock(it["id"]), packs.get(it["id"], 0)) else "", (" · %s left after what is already on this vehicle" % L.fmt(_left)) if any(c[0] == it["id"] for c in cart) else ""))
@@ -1646,16 +1666,43 @@ with st.sidebar:
     st.write("Signed in: **%s** (%s)" % (ME, ROLE))
     if st.button("Sign out"):
         act("logout"); L.end_session(S, st.session_state.get("tok")); set_cookie(None); st.session_state.clear(); st.query_params.clear(); st.rerun()
+GROUPS = [("Stock", ["Stock", "Count", "Add Stock"]), ("Make", ["Production", "Raw & Waste", "Inward"]), ("Sell", ["Dispatch", "Orders", "Customers", "Returns", "WhatsApp"]),
+          ("Transport", ["Transport", "Sprinkler loads"]), ("Books", ["Day book", "Summary", "Reports"]), ("Admin", ["Fix entries", "Admin"])]
 nav = L.NAV[ROLE]
-main = [p for p in nav if p in L.NAV_MAIN]; more = [p for p in nav if p not in L.NAV_MAIN]
+grp_ok = [(g, [p for p in ps if p in nav]) for g, ps in GROUPS]; grp_ok = [(g, ps) for g, ps in grp_ok if ps]
+GROUP_OF = {p: g for g, ps in grp_ok for p in ps}
+
+def go(pg):
+    """Jump straight to a screen (used by the Home buttons)."""
+    g = GROUP_OF.get(pg)
+    if g: st.session_state["grp"] = g; st.session_state["sub_" + g] = pg
+
+def screen_home():
+    st.subheader("What do you want to do?")
+    big = [("➕ Add production", "Production", True), ("🚚 New dispatch", "Dispatch", True), ("📝 New order", "Orders", False), ("📥 Inward (received goods)", "Inward", False),
+           ("📦 Stock", "Stock", False), ("📒 Day book (today)", "Day book", False), ("🔢 Count stock", "Count", False), ("🚛 Transport", "Transport", False)]
+    big = [b for b in big if b[1] in nav]
+    for r in range(0, len(big), 2):
+        cs = st.columns(2)
+        for c, (label, pg, prim) in zip(cs, big[r:r + 2]):
+            c.button(label, key="home_" + pg, use_container_width=True, type="primary" if prim else "secondary", on_click=go, args=(pg,))
+    if "Orders" in nav:
+        try:
+            po = L.pending_orders(S); fl = L.order_flow(S); late = int((po["Days_left"].fillna(1) < 0).sum()) if not po.empty else 0
+            m1, m2, m3 = st.columns(3); m1.metric("Open order lines", len(po)); m2.metric("Ready to dispatch", sum(1 for x in fl if x["ready"] > 1e-9)); m3.metric("Late orders", late)
+        except Exception: pass
+
 with st.container(key="menu"):
-    page = st.radio("Go to", main + (["More ▾"] if more else []), horizontal=True, label_visibility="collapsed", key="page")
-    if page == "More ▾":
-        page = st.radio("More screens", more, horizontal=True, label_visibility="collapsed", key="page2")
+    gnames = ["Home"] + [g for g, _ in grp_ok]
+    grp = st.radio("Go to", gnames, horizontal=True, label_visibility="collapsed", key="grp")
+    if grp == "Home": page = "Home"
+    else:
+        ps = dict(grp_ok)[grp]
+        page = st.radio("Screens", ps, horizontal=True, label_visibility="collapsed", key="sub_" + grp) if len(ps) > 1 else ps[0]
 if st.session_state.get("_lastpage") != page:    # one line each time someone opens a different screen
     st.session_state["_lastpage"] = page; act("view", page)
 try:
-    SCREENS[page]()
+    (screen_home if page == "Home" else SCREENS[page])()
 except Exception as e:  # never show a stack trace to staff
     act("screen_error", str(e)[:200], "error")
     for _d in ("production", "whatsapp"):
