@@ -5,7 +5,7 @@ import pandas as pd
 from store import SCHEMA, new_id, stamp, today, hash_pin, check_hash, token_hash, new_token, now
 from datetime import timedelta, date as _date
 
-LOGIC_VERSION = "2026-12-02-a"
+LOGIC_VERSION = "2026-12-02-b"
 BUCKETS = ["good", "hold", "bgrade", "recycle", "scrap"]
 BUCKET_NAME = {"good": "Good stock", "hold": "On hold (returns)", "bgrade": "B-grade", "recycle": "To recycle", "scrap": "Scrap"}
 ROLES = ["admin", "supervisor", "operator", "loader", "sales"]
@@ -879,7 +879,13 @@ def set_freight(store, user, ref, day, vehicle, party, transporter, amount, note
     if amt != "" and amt < 0: raise Problem("The cost cannot be negative.")
     row = dict(ref=ref, ts=stamp(), date=day, vehicle=vehicle, party=party, transporter=" ".join(str(transporter or "").split()), amount=amt, note=note, user=user, paid="", paid_on="")
     r = next((x for x in store.rows("Freight") if x["ref"] == ref), None)
-    if r: row["paid"] = r.get("paid", ""); row["paid_on"] = r.get("paid_on", ""); store.update("Freight", r["_r"], row)
+    if r:   # more customers added to a trip that is already saved: keep what was there (cost, earlier customers, paid)
+        row["paid"] = r.get("paid", ""); row["paid_on"] = r.get("paid_on", "")
+        if amt == "" and r.get("amount") not in ("", None): row["amount"] = r["amount"]
+        old = [p.strip() for p in str(r.get("party", "")).split(",") if p.strip()]; new = [p.strip() for p in str(party).split(",") if p.strip()]
+        row["party"] = ", ".join(old + [p for p in new if p not in old])
+        if not row["transporter"]: row["transporter"] = r.get("transporter", "")
+        store.update("Freight", r["_r"], row)
     else: store.append("Freight", [row])
 
 def set_paid(store, user, refs, day, paid=True):
