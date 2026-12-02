@@ -12,7 +12,7 @@ import importlib
 import logic as L
 import wa
 import store as _store
-RELEASE = "2026-12-02-d"        # change on every release; it makes the app reload its own parts after an update
+RELEASE = "2026-12-02-e"        # change on every release; it makes the app reload its own parts after an update
 if getattr(L, "LOGIC_VERSION", None) != RELEASE or "Fleet" not in _store.SCHEMA:
     importlib.reload(_store); importlib.reload(L)
 from store import Store, LocalBackend, SheetsBackend, today, new_id, SCHEMA
@@ -514,7 +514,7 @@ def trip_no_pick(vehicle, day, key):
 def dispatch_draft_save(cart):
     try:
         L.draft_put(S, ME, "dispatch", dict(cart=[list(c) for c in cart], veh=st.session_state.get("d_veh", ""), note=st.session_state.get("d_note", ""),
-                                            date=str(st.session_state.get("d_date", date.today()))) if cart else None)
+                                            date=str(st.session_state.get("d_date", date.today())), bills=list(st.session_state.get("_bill_ids", []))) if cart else None)
     except Exception as e: act("draft_error", str(e)[:120], "error")
 
 
@@ -544,10 +544,34 @@ def screen_dispatch():
                 if dd <= date.today(): st.session_state["d_date"] = dd
             except Exception: pass
             st.session_state["_dd_back"] = True
+            st.session_state["_bill_ids"] = list(dr.get("bills") or [])
     if st.session_state.get("_dd_back") and st.session_state.get("cart"):
         ca, cb = st.columns([4, 1]); ca.info("Your unsaved dispatch was brought back. Check it, then save. Or press Discard to start fresh.")
         if cb.button("Discard", key="dd_discard"):
-            st.session_state["cart"] = []; st.session_state["_dd_back"] = False; dispatch_draft_save([]); st.rerun()
+            st.session_state["cart"] = []; st.session_state["_bill_ids"] = []; st.session_state["_dd_back"] = False; dispatch_draft_save([]); st.rerun()
+    try: _bills = L.bills_open(S)
+    except Exception: _bills = []
+    if _bills:
+        _loaded = set(st.session_state.get("_bill_ids", []))
+        _bills = [b for b in _bills if b["id"] not in _loaded]
+    if _bills:
+        with st.expander("📋 Billed, waiting to load (%d)" % len(_bills), expanded=not st.session_state.get("cart")):
+            st.caption("Bills made in the office. Nothing is deducted from stock until you load them onto a vehicle and save the dispatch.")
+            _pk0 = items.set_index("id")["pack"].to_dict(); _sel = []
+            for b in _bills:
+                _tot = sum(float(l[1]) * float(l[4] or 0) for l in b["lines"])
+                _txt = "; ".join("%s %s %s" % (L.fmt(l[1]), l[3], l[2]) + ((" @ ₹%s" % L.fmt(float(l[4]) * (_pk0.get(l[0], 0) or 1))) if l[4] else "") for l in b["lines"])
+                if st.checkbox("**%s** (billed %s): %s%s" % (b["party"], str(b.get("date", ""))[5:], _txt, ("  = " + L.money(_tot)) if _tot else ""), key="bl_" + b["id"]): _sel.append(b)
+            x1, x2 = st.columns(2)
+            if _sel and x1.button("🚚 Load the ticked bills (%d) on this vehicle" % len(_sel), type="primary", key="bl_load"):
+                _cart0 = st.session_state.setdefault("cart", [])
+                for b in _sel:
+                    for l in b["lines"]: _cart0.append((l[0], float(l[1]), l[2], l[3], b["party"], float(l[4] or 0)))
+                st.session_state["_bill_ids"] = list(st.session_state.get("_bill_ids", [])) + [b["id"] for b in _sel]
+                dispatch_draft_save(_cart0); st.rerun()
+            if _sel and x2.button("🗑 Delete the ticked bills", key="bl_del"):
+                for b in _sel: L.bill_clear(S, b["id"])
+                act("bill_deleted", "%d" % len(_sel)); st.rerun()
     vehicles = L.list_values(S.rows("Lists"), "vehicle"); parties = L.all_parties(S)
     c1, c2 = st.columns(2)
     with c1:
@@ -623,6 +647,13 @@ def screen_dispatch():
         for gp in groups:
             cands = L.open_orders_for(S, gp, {c[0] for c in cart if c[4] == gp}) if gp else []
             if cands: ticked[gp] = [o["id"] for o in cands]
+        if st.button("📋 Save as billed (load later, no stock deducted)", key="d_bill"):
+            try:
+                for gp in groups:
+                    L.bill_save(S, ME, gp, [(c[0], c[1], c[2], c[3], c[5] if len(c) > 5 else 0) for c in cart if c[4] == gp])
+                act("bill_saved", ", ".join(g for g in groups if g)[:120])
+                st.session_state["cart"] = []; st.session_state["_bill_ids"] = []; st.session_state["_dd_back"] = False; dispatch_draft_save([]); st.toast("Saved as billed. Find it under Billed, waiting to load.", icon="✅"); st.rerun()
+            except L.Problem as e: st.error(str(e))
         if st.button("✅ Save dispatch", type="primary", key="d_save"):
             trip = nonce("disp")
             drops = [(gp, [(c[0], c[1]) for c in cart if c[4] == gp]) for gp in groups]
@@ -650,6 +681,10 @@ def screen_dispatch():
                     except Exception as e: act("orders_ticked", str(e)[:120], "error")
                 if n_ord: act("orders_ticked", "%d orders" % n_ord); msg = "%d order(s) updated, %d finished" % (n_ord, n_fin)
                 st.session_state["last_slip"] = (L.trip_ref(S, veh, str(ddate), tno) if st.session_state.get("_same_trip") else "") or trip + ".0"; st.session_state["last_slip_msg"] = msg
+                for _b in st.session_state.get("_bill_ids", []):
+                    try: L.bill_clear(S, _b)
+                    except Exception as e: act("bill_clear_error", str(e)[:120], "error")
+                st.session_state["_bill_ids"] = []
                 burn("disp"); st.session_state["cart"] = []; st.session_state["_dd_back"] = False; dispatch_draft_save([]); st.rerun()
     ls = st.session_state.get("last_slip")
     if ls and not cart:

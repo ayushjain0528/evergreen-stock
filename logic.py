@@ -5,7 +5,7 @@ import pandas as pd
 from store import SCHEMA, new_id, stamp, today, hash_pin, check_hash, token_hash, new_token, now
 from datetime import timedelta, date as _date
 
-LOGIC_VERSION = "2026-12-02-d"
+LOGIC_VERSION = "2026-12-02-e"
 BUCKETS = ["good", "hold", "bgrade", "recycle", "scrap"]
 BUCKET_NAME = {"good": "Good stock", "hold": "On hold (returns)", "bgrade": "B-grade", "recycle": "To recycle", "scrap": "Scrap"}
 ROLES = ["admin", "supervisor", "operator", "loader", "sales"]
@@ -880,6 +880,27 @@ def draft_put(store, user, screen, data):
         store.update("Drafts", r["_r"], dict(user=user, screen=screen, data=payload, ts=stamp()))
     elif payload:
         store.append("Drafts", [dict(user=user, screen=screen, data=payload, ts=stamp())])
+
+
+# ---------- billed, waiting to load (bill made in office hours, truck loaded later) ----------
+def bill_save(store, user, party, lines, note=""):
+    """lines = [(item_id, qty_in_stock_units, name, unit, price_per_unit)]. Saved as one bill for one customer. No stock moves until it is dispatched."""
+    if not (party or "").strip(): raise Problem("Choose the customer for this bill.")
+    if not lines: raise Problem("Add at least one item.")
+    bid = new_id()
+    draft_put(store, "billed", bid, dict(id=bid, party=party.strip(), date=today(), by=user, note=note, lines=[list(x) for x in lines]))
+    return bid
+
+def bills_open(store):
+    out = []
+    for r in store.rows("Drafts"):
+        if r["user"] == "billed" and r["data"]:
+            try: d = json.loads(r["data"])
+            except Exception: continue
+            d["id"] = r["screen"]; out.append(d)
+    return sorted(out, key=lambda d: (d.get("date", ""), d["id"]))
+
+def bill_clear(store, bid): draft_put(store, "billed", bid, None)
 
 
 # ---------- transport: who carried what, where, and what it cost ----------
