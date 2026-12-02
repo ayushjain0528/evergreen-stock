@@ -12,7 +12,7 @@ import importlib
 import logic as L
 import wa
 import store as _store
-RELEASE = "2026-12-02-c"        # change on every release; it makes the app reload its own parts after an update
+RELEASE = "2026-12-02-d"        # change on every release; it makes the app reload its own parts after an update
 if getattr(L, "LOGIC_VERSION", None) != RELEASE or "Fleet" not in _store.SCHEMA:
     importlib.reload(_store); importlib.reload(L)
 from store import Store, LocalBackend, SheetsBackend, today, new_id, SCHEMA
@@ -565,7 +565,8 @@ def screen_dispatch():
     cart = st.session_state.setdefault("cart", [])
     _i, _m, _tab = load(); good = _tab.set_index("id")["good"].to_dict()
     def instock(iid): return L.f(good.get(iid, 0))
-    packs = items.set_index("id")["pack"].to_dict(); lists = items.set_index("id")["price"].to_dict()
+    packs = items.set_index("id")["pack"].to_dict(); lists_bag = items.set_index("id")["price"].to_dict()
+    lists = {i: (p / packs[i] if packs.get(i, 0) > 0 else p) for i, p in lists_bag.items()}   # list price per roll (for bag items the list price is per bag)
     if (party or "").strip():
         have = {c[0] for c in cart if c[4] == (party or "").strip()}
         pend = [o for o in L.open_orders_for(S, party.strip()) if o["item_id"] not in have]
@@ -634,7 +635,7 @@ def screen_dispatch():
                     try:
                         for iid_ in {c[0] for c in cart if cprice(c)}:
                             lastc = [c for c in cart if c[0] == iid_ and cprice(c)][-1]
-                            if abs(cprice(lastc) - L.f(lists.get(iid_, 0))) > 1e-9: L.set_item_price(S, iid_, cprice(lastc))
+                            if abs(cprice(lastc) - L.f(lists.get(iid_, 0))) > 1e-9: L.set_item_price(S, iid_, cprice(lastc) * (packs.get(iid_, 0) or 1))
                     except Exception as e: act("price_error", str(e)[:120], "error")
                 if CAN_MANAGE and (veh or "").strip():
                     try:
@@ -1718,8 +1719,8 @@ def screen_prices():
             e = dd.setdefault(x["item_id"], dict(q=0.0, v=0.0, lo=1e18, hi=0.0)); e["q"] += x["qty"]; e["v"] += x["qty"] * x["price"]; e["lo"] = min(e["lo"], x["price"]); e["hi"] = max(e["hi"], x["price"])
         r3 = []
         for i, e in sorted(dd.items(), key=lambda kv: -kv[1]["v"]):
-            lp = L.f(items.loc[i, "price"]) if i in items.index else 0.0; av = e["v"] / e["q"]
-            r3.append((nm(i), "%s %s" % (L.fmt(e["q"]), un(i)), L.money(av), "%s – %s" % (L.money(e["lo"]), L.money(e["hi"])), L.money(lp) if lp else "-", ("%+.0f%%" % ((av - lp) / lp * 100)) if lp else ""))
+            pk = L.f(items.loc[i, "pack"]) if i in items.index else 0.0; lp = (L.f(items.loc[i, "price"]) / (pk or 1)) if i in items.index else 0.0; av = e["v"] / e["q"]
+            r3.append((nm(i), "%s %s" % (L.fmt(e["q"]), un(i)), L.money(av) + (("\n%s per bag" % L.money(av * pk)) if pk > 0 else ""), "%s – %s" % (L.money(e["lo"]), L.money(e["hi"])), (L.money(lp) + (("\n%s per bag" % L.money(lp * pk)) if pk > 0 else "")) if lp else "-", ("%+.0f%%" % ((av - lp) / lp * 100)) if lp else ""))
         share_table("Items: average selling price", ["Item", "Sold", "Avg ₹", "Low – High", "List ₹", "vs list"], r3, num={1, 2, 3, 4, 5}, bold={2}, sub=str(d1)[5:] + " to " + str(d2)[5:], w0="30%")
         table_pdf_button("Item prices", str(d1) + " to " + str(d2), ["Item", "Sold", "Avg ₹", "Low – High", "List ₹", "vs list"], r3, {1, 2, 3, 4, 5}, "pr_pdf2", [55 * 2.83, 28 * 2.83, 25 * 2.83, 38 * 2.83, 22 * 2.83, 14 * 2.83])
         if CAN_MANAGE:
@@ -1727,8 +1728,8 @@ def screen_prices():
             ids = list(dd); lab = {nm(i): i for i in ids}
             ch = st.selectbox("Item", ["(choose)"] + list(lab), key="pr_upd_i")
             if ch != "(choose)":
-                i = lab[ch]; av = dd[i]["v"] / dd[i]["q"]
-                np_ = st.number_input("New list price ₹ (average sold is %s)" % L.money(av), min_value=0.0, value=float(round(av, 2)), step=10.0, format="%g", key="pr_upd_v_" + i)
+                i = lab[ch]; av = dd[i]["v"] / dd[i]["q"]; pk = L.f(items.loc[i, "pack"]) if i in items.index else 0.0
+                np_ = st.number_input("New list price ₹ %s (average sold is %s)" % (("per bag of %g rolls" % pk) if pk > 0 else "per " + un(i).rstrip("s"), L.money(av * (pk or 1))), min_value=0.0, value=float(round(av * (pk or 1), 2)), step=10.0, format="%g", key="pr_upd_v_" + i)
                 if st.button("Save list price", type="primary", key="pr_upd_s"):
                     try: L.set_item_price(S, i, np_); act("item_price", "%s %g" % (i, np_)); st.toast("Price updated", icon="✅"); st.rerun()
                     except Exception as e: st.error("Could not save. (%s)" % str(e)[:160])

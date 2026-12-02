@@ -5,7 +5,7 @@ import pandas as pd
 from store import SCHEMA, new_id, stamp, today, hash_pin, check_hash, token_hash, new_token, now
 from datetime import timedelta, date as _date
 
-LOGIC_VERSION = "2026-12-02-c"
+LOGIC_VERSION = "2026-12-02-d"
 BUCKETS = ["good", "hold", "bgrade", "recycle", "scrap"]
 BUCKET_NAME = {"good": "Good stock", "hold": "On hold (returns)", "bgrade": "B-grade", "recycle": "To recycle", "scrap": "Scrap"}
 ROLES = ["admin", "supervisor", "operator", "loader", "sales"]
@@ -83,7 +83,7 @@ def stock_table(items, moves):
         if b not in p.columns: p[b] = 0.0
     p = p[BUCKETS]
     out = items.set_index("id").join(p).fillna({b: 0.0 for b in BUCKETS})
-    out["value"] = out["good"] * out["price"]
+    out["value"] = out["good"] * out["price"] / out["pack"].where(out["pack"] > 0, 1.0)   # items sold in bags: the list price is per bag, stock is in rolls
     return out.reset_index().rename(columns={"index": "id"})
 
 def list_values(rows, kind):
@@ -784,7 +784,7 @@ def register(items_rows, moves_rows, upto=None):
         for d in days:
             i_ = float(inn.get((it["id"], d), 0.0)); o_ = -float(out.get((it["id"], d), 0.0)); cl = bal + i_ - o_
             cells += [round(bal, 3), round(i_, 3), round(o_, 3), round(cl, 3)]; bal = cl
-        line[6] = round(bal, 3); line[7] = round(bal * it["price"], 2)
+        line[6] = round(bal, 3); line[7] = round(bal * f(it["price"]) / (pack_of(it) or 1), 2)
         rows.append(line + cells)
     return "Register %s" % first[:7], rows
 
