@@ -12,7 +12,7 @@ import importlib
 import logic as L
 import wa
 import store as _store
-RELEASE = "2026-12-01-f"        # change on every release; it makes the app reload its own parts after an update
+RELEASE = "2026-12-02-a"        # change on every release; it makes the app reload its own parts after an update
 if getattr(L, "LOGIC_VERSION", None) != RELEASE or "Fleet" not in _store.SCHEMA:
     importlib.reload(_store); importlib.reload(L)
 from store import Store, LocalBackend, SheetsBackend, today, new_id, SCHEMA
@@ -516,6 +516,16 @@ def dispatch_draft_save(cart):
     except Exception as e: act("draft_error", str(e)[:120], "error")
 
 
+def cprice(c):
+    """Price per stock unit on a cart line (None when not set)."""
+    try: return float(c[5]) if len(c) > 5 and c[5] else None
+    except Exception: return None
+
+def default_price(party, iid, lp):
+    """What to suggest: the last price this customer paid for the item, else the list price."""
+    return L.last_price(S, party or "", iid) or lp or 0.0
+
+
 def screen_dispatch():
     items, _, tab = load()
     st.subheader("Dispatch")
@@ -553,7 +563,7 @@ def screen_dispatch():
     cart = st.session_state.setdefault("cart", [])
     _i, _m, _tab = load(); good = _tab.set_index("id")["good"].to_dict()
     def instock(iid): return L.f(good.get(iid, 0))
-    packs = items.set_index("id")["pack"].to_dict()
+    packs = items.set_index("id")["pack"].to_dict(); lists = items.set_index("id")["price"].to_dict()
     if (party or "").strip():
         have = {c[0] for c in cart if c[4] == (party or "").strip()}
         pend = [o for o in L.open_orders_for(S, party.strip()) if o["item_id"] not in have]
@@ -564,7 +574,7 @@ def screen_dispatch():
             for o in pend:
                 if st.checkbox("%s: pending %s %s%s (ordered %s, sent %s). In stock: %s" % (nm.get(o["item_id"], "?"), L.fmt(o["pending"]), un.get(o["item_id"], ""), (" = " + L.bags_text(o["pending"], packs.get(o["item_id"], 0))) if L.bags_text(o["pending"], packs.get(o["item_id"], 0)) else "", L.fmt(L.f(o["qty"])), L.fmt(L.f(o.get("sent"))), L.fmt(instock(o["item_id"]))), value=True, key="pp_" + o["id"]): chosen.append(o)
             if chosen and st.button("➕ Add the ticked pending items to this vehicle (%d)" % len(chosen), key="pp_add"):
-                for o in chosen: cart.append((o["item_id"], float(o["pending"]), nm.get(o["item_id"], "?"), un.get(o["item_id"], ""), party.strip()))
+                for o in chosen: cart.append((o["item_id"], float(o["pending"]), nm.get(o["item_id"], "?"), un.get(o["item_id"], ""), party.strip(), default_price(party.strip(), o["item_id"], lists.get(o["item_id"], 0.0))))
                 dispatch_draft_save(cart); st.rerun()
     it = pick_item("disp", items, kinds=["finished"], rtypes=("dispatch",))
     if it is not None:
@@ -580,7 +590,7 @@ def screen_dispatch():
             if it is None or not qty: st.error("Choose an item and quantity.")
             else:
                 rolls = float(qty) * ipk if inbags else float(qty)
-                cart.append((it["id"], rolls, it["name"], it["unit"], (party or "").strip())); dispatch_draft_save(cart); reset_picker("disp"); st.rerun()
+                cart.append((it["id"], rolls, it["name"], it["unit"], (party or "").strip(), default_price((party or "").strip(), it["id"], lists.get(it["id"], 0.0)))); dispatch_draft_save(cart); reset_picker("disp"); st.rerun()
     if cart:
         st.markdown("**On this vehicle**")
         groups = []
@@ -590,8 +600,14 @@ def screen_dispatch():
             if len(groups) > 1 or gp: st.markdown("**→ %s**" % (gp or "(no customer named)"))
             for i, c in enumerate(cart):
                 if c[4] != gp: continue
-                a, b = st.columns([4, 1]); _bt = L.bags_text(c[1], packs.get(c[0], 0)); a.write("%s %s%s — %s  \n:%s[In stock: %s]" % (L.fmt(c[1]), c[3], (" (%s)" % _bt) if _bt else "", c[2], "red" if c[1] > instock(c[0]) + 1e-9 else "gray", L.fmt(instock(c[0]))))
+                a, pc, b = st.columns([4, 2, 1]); _bt = L.bags_text(c[1], packs.get(c[0], 0)); a.write("%s %s%s — %s  \n:%s[In stock: %s]" % (L.fmt(c[1]), c[3], (" (%s)" % _bt) if _bt else "", c[2], "red" if c[1] > instock(c[0]) + 1e-9 else "gray", L.fmt(instock(c[0]))))
+                _pk = packs.get(c[0], 0) or 0; _mult = _pk if _pk > 0 else 1.0; _cur = (cprice(c) or 0.0) * _mult
+                _new = pc.number_input("₹ per %s" % ("bag" if _pk > 0 else c[3].rstrip("s")), min_value=0.0, value=float(round(_cur, 2)), step=10.0, format="%g", key="pr_%d_%s_%d" % (i, c[0], len(cart)))
+                if abs(_new - _cur) > 1e-9: cart[i] = tuple(c[:5]) + (_new / _mult,); dispatch_draft_save(cart)
                 if b.button("✖", key="rm%d" % i): cart.pop(i); dispatch_draft_save(cart); st.rerun()
+        _tot = sum(c[1] * (cprice(c) or 0.0) for c in cart)
+        if _tot > 0: st.write("**Value of this dispatch: %s**%s" % (L.money(_tot), "" if all(cprice(c) for c in cart) else "  (some lines have no price)"))
+        setlist = st.checkbox("Also make these prices the items' list price (used for stock value)", value=False, key="d_setlist") if CAN_MANAGE else False
         neg = st.checkbox("Allow sending more than stock (admin only)", value=False) if IS_ADMIN else False
         tno = trip_no_pick(veh, str(ddate), "d_tno")
         note = st.text_input("Note (optional)", key="d_note")
@@ -607,7 +623,17 @@ def screen_dispatch():
         if st.button("✅ Save dispatch", type="primary", key="d_save"):
             trip = nonce("disp")
             drops = [(gp, [(c[0], c[1]) for c in cart if c[4] == gp]) for gp in groups]
-            if run(L.add_dispatch_trip, ME, drops, veh or "", str(ddate), note, neg, trip, tno, ok="Dispatch saved"):
+            pv = {}
+            for c in cart:
+                if cprice(c): k_ = (c[4], c[0]); q0, v0 = pv.get(k_, (0.0, 0.0)); pv[k_] = (q0 + c[1], v0 + c[1] * cprice(c))
+            prices = {k_: v0 / q0 for k_, (q0, v0) in pv.items() if q0 > 0}
+            if run(L.add_dispatch_trip, ME, drops, veh or "", str(ddate), note, neg, trip, tno, prices, ok="Dispatch saved"):
+                if setlist:
+                    try:
+                        for iid_ in {c[0] for c in cart if cprice(c)}:
+                            lastc = [c for c in cart if c[0] == iid_ and cprice(c)][-1]
+                            if abs(cprice(lastc) - L.f(lists.get(iid_, 0))) > 1e-9: L.set_item_price(S, iid_, cprice(lastc))
+                    except Exception as e: act("price_error", str(e)[:120], "error")
                 if CAN_MANAGE and (veh or "").strip():
                     try:
                         if tr: L.set_transporter(S, veh, tr)
@@ -1658,7 +1684,55 @@ def screen_daybook():
     st.download_button("Download (CSV)", pd.DataFrame(tbl, columns=heads).to_csv(index=False).encode(), "daybook-%s.csv" % d1, "text/csv", key="db_csv")
 
 
-SCREENS = {"Day book": screen_daybook, "Sprinkler loads": screen_sprinkler, "Summary": screen_summary, "Transport": screen_transport, "Customers": screen_customers, "Stock": screen_stock, "Inward": screen_inward, "Add Stock": screen_addstock, "Production": screen_production, "Dispatch": screen_dispatch, "WhatsApp": screen_wa, "Orders": screen_orders, "Returns": screen_returns,
+def screen_prices():
+    st.subheader("Selling prices")
+    st.caption("Prices typed during Dispatch (from December 2026). Average price = total value / total quantity, so a bigger load counts for more.")
+    td = date.today(); c1, c2 = st.columns(2)
+    d1 = c1.date_input("From", value=td.replace(day=1), max_value=td, key="pr_d1"); d2 = c2.date_input("To", value=td, min_value=d1, max_value=td, key="pr_d2")
+    items = L.items_df(S.rows("Items"), False).set_index("id"); lines = L.price_lines(S, str(d1), str(d2))
+    if not lines: st.info("No dispatch in this period."); return
+    pl = [x for x in lines if x["price"] > 0]
+    st.write("**%d of %d** dispatch lines have a price%s." % (len(pl), len(lines), "" if pl else ". Type prices in Dispatch and they will show here."))
+    if not pl: return
+    def nm(i): return ("%s %s" % (items.loc[i, "brand"], items.loc[i, "name"])).strip() if i in items.index else i
+    def un(i): return items.loc[i, "unit"] if i in items.index else ""
+    t1, t2 = st.tabs(["By customer", "By item"])
+    with t1:
+        by = {}
+        for x in pl: q, v = by.get(x["party"], (0.0, 0.0)); by[x["party"]] = (q + x["qty"], v + x["qty"] * x["price"])
+        rows = [(p, L.money(v), len({x["item_id"] for x in pl if x["party"] == p})) for p, (q, v) in sorted(by.items(), key=lambda kv: -kv[1][1])]
+        share_table("Customers by value", ["Customer", "Value", "Items"], rows, num={1, 2}, bold={1}, sub=str(d1)[5:] + " to " + str(d2)[5:], w0="50%")
+        pick = st.selectbox("See one customer's items", ["(choose)"] + [r[0] for r in rows], key="pr_cust")
+        if pick != "(choose)":
+            dd = {}
+            for x in pl:
+                if x["party"] == pick: q, v = dd.get(x["item_id"], (0.0, 0.0)); dd[x["item_id"]] = (q + x["qty"], v + x["qty"] * x["price"])
+            r2 = [("%s" % nm(i), "%s %s" % (L.fmt(q), un(i)), L.money(v / q), L.money(v)) for i, (q, v) in sorted(dd.items(), key=lambda kv: -kv[1][1])]
+            share_table(pick, ["Item", "Qty", "Avg ₹", "Value"], r2, num={1, 2, 3}, bold={3}, sub=str(d1)[5:] + " to " + str(d2)[5:], w0="40%")
+            table_pdf_button(pick + " prices", str(d1) + " to " + str(d2), ["Item", "Qty", "Avg ₹", "Value"], r2, {1, 2, 3}, "pr_pdf1", [70 * 2.83, 40 * 2.83, 35 * 2.83, 37 * 2.83])
+    with t2:
+        dd = {}
+        for x in pl:
+            e = dd.setdefault(x["item_id"], dict(q=0.0, v=0.0, lo=1e18, hi=0.0)); e["q"] += x["qty"]; e["v"] += x["qty"] * x["price"]; e["lo"] = min(e["lo"], x["price"]); e["hi"] = max(e["hi"], x["price"])
+        r3 = []
+        for i, e in sorted(dd.items(), key=lambda kv: -kv[1]["v"]):
+            lp = L.f(items.loc[i, "price"]) if i in items.index else 0.0; av = e["v"] / e["q"]
+            r3.append((nm(i), "%s %s" % (L.fmt(e["q"]), un(i)), L.money(av), "%s – %s" % (L.money(e["lo"]), L.money(e["hi"])), L.money(lp) if lp else "-", ("%+.0f%%" % ((av - lp) / lp * 100)) if lp else ""))
+        share_table("Items: average selling price", ["Item", "Sold", "Avg ₹", "Low – High", "List ₹", "vs list"], r3, num={1, 2, 3, 4, 5}, bold={2}, sub=str(d1)[5:] + " to " + str(d2)[5:], w0="30%")
+        table_pdf_button("Item prices", str(d1) + " to " + str(d2), ["Item", "Sold", "Avg ₹", "Low – High", "List ₹", "vs list"], r3, {1, 2, 3, 4, 5}, "pr_pdf2", [55 * 2.83, 28 * 2.83, 25 * 2.83, 38 * 2.83, 22 * 2.83, 14 * 2.83])
+        if CAN_MANAGE:
+            st.markdown("**Update an item's list price (used for stock value)**")
+            ids = list(dd); lab = {nm(i): i for i in ids}
+            ch = st.selectbox("Item", ["(choose)"] + list(lab), key="pr_upd_i")
+            if ch != "(choose)":
+                i = lab[ch]; av = dd[i]["v"] / dd[i]["q"]
+                np_ = st.number_input("New list price ₹ (average sold is %s)" % L.money(av), min_value=0.0, value=float(round(av, 2)), step=10.0, format="%g", key="pr_upd_v_" + i)
+                if st.button("Save list price", type="primary", key="pr_upd_s"):
+                    try: L.set_item_price(S, i, np_); act("item_price", "%s %g" % (i, np_)); st.toast("Price updated", icon="✅"); st.rerun()
+                    except Exception as e: st.error("Could not save. (%s)" % str(e)[:160])
+
+
+SCREENS = {"Prices": screen_prices, "Day book": screen_daybook, "Sprinkler loads": screen_sprinkler, "Summary": screen_summary, "Transport": screen_transport, "Customers": screen_customers, "Stock": screen_stock, "Inward": screen_inward, "Add Stock": screen_addstock, "Production": screen_production, "Dispatch": screen_dispatch, "WhatsApp": screen_wa, "Orders": screen_orders, "Returns": screen_returns,
            "Raw & Waste": screen_raw, "Count": screen_count, "Reports": screen_reports, "Fix entries": screen_fix, "Admin": screen_admin}
 
 st.markdown('<div class="eg-hero"><div><div class="t">🌿 Evergreen Stock%s</div><div class="s">Evergreen Irrigation · %s</div></div><div class="pill">%s</div></div>' % ("" if LIVE else " · TRIAL", date.today().strftime("%a, %d %b %Y"), html.escape(str(ME))), unsafe_allow_html=True)
@@ -1667,7 +1741,7 @@ with st.sidebar:
     if st.button("Sign out"):
         act("logout"); L.end_session(S, st.session_state.get("tok")); set_cookie(None); st.session_state.clear(); st.query_params.clear(); st.rerun()
 GROUPS = [("Stock", ["Stock", "Count", "Add Stock"]), ("Make", ["Production", "Raw & Waste", "Inward"]), ("Sell", ["Dispatch", "Orders", "Customers", "Returns", "WhatsApp"]),
-          ("Transport", ["Transport", "Sprinkler loads"]), ("Books", ["Day book", "Summary", "Reports"]), ("Admin", ["Fix entries", "Admin"])]
+          ("Transport", ["Transport", "Sprinkler loads"]), ("Books", ["Day book", "Prices", "Summary", "Reports"]), ("Admin", ["Fix entries", "Admin"])]
 nav = L.NAV[ROLE]
 grp_ok = [(g, [p for p in ps if p in nav]) for g, ps in GROUPS]; grp_ok = [(g, ps) for g, ps in grp_ok if ps]
 GROUP_OF = {p: g for g, ps in grp_ok for p in ps}

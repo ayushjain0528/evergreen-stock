@@ -5,13 +5,13 @@ import pandas as pd
 from store import SCHEMA, new_id, stamp, today, hash_pin, check_hash, token_hash, new_token, now
 from datetime import timedelta, date as _date
 
-LOGIC_VERSION = "2026-12-01-f"
+LOGIC_VERSION = "2026-12-02-a"
 BUCKETS = ["good", "hold", "bgrade", "recycle", "scrap"]
 BUCKET_NAME = {"good": "Good stock", "hold": "On hold (returns)", "bgrade": "B-grade", "recycle": "To recycle", "scrap": "Scrap"}
 ROLES = ["admin", "supervisor", "operator", "loader", "sales"]
 NAV = {
-    "admin":      ["Stock", "Production", "Dispatch", "Orders", "Customers", "Inward", "Add Stock", "WhatsApp", "Returns", "Raw & Waste", "Count", "Transport", "Sprinkler loads", "Day book", "Summary", "Reports", "Fix entries", "Admin"],
-    "supervisor": ["Stock", "Production", "Dispatch", "Orders", "Customers", "Inward", "Add Stock", "WhatsApp", "Returns", "Raw & Waste", "Count", "Transport", "Sprinkler loads", "Day book", "Summary", "Reports", "Fix entries"],
+    "admin":      ["Stock", "Production", "Dispatch", "Orders", "Customers", "Inward", "Add Stock", "WhatsApp", "Returns", "Raw & Waste", "Count", "Transport", "Sprinkler loads", "Day book", "Prices", "Summary", "Reports", "Fix entries", "Admin"],
+    "supervisor": ["Stock", "Production", "Dispatch", "Orders", "Customers", "Inward", "Add Stock", "WhatsApp", "Returns", "Raw & Waste", "Count", "Transport", "Sprinkler loads", "Day book", "Prices", "Summary", "Reports", "Fix entries"],
     "operator":   ["Stock", "Production", "Inward", "Add Stock", "Raw & Waste", "Count"],
     "loader":     ["Stock", "Dispatch", "Customers", "Inward", "Returns"],
     "sales":      ["Stock", "Orders", "Customers", "Returns"],
@@ -100,7 +100,7 @@ class Problem(Exception): pass
 def _move(item_id, qty, bucket, typ, ref, user, date=None, **kw):
     return dict(id=new_id(), ts=stamp(), date=date or today(), item_id=item_id, qty=round(float(qty), 3), bucket=bucket, type=typ, ref=ref,
                 party=kw.get("party", ""), vehicle=kw.get("vehicle", ""), machine=kw.get("machine", ""), shift=kw.get("shift", ""),
-                note=kw.get("note", ""), user=user, void="")
+                note=kw.get("note", ""), user=user, void="", price=kw.get("price", ""))
 
 def check_qty(q, allow_zero=False):
     q = f(q, -1)
@@ -138,6 +138,31 @@ def add_dispatch(store, user, lines, vehicle, party, date, note="", allow_negati
                 nm = next((r for r in store.rows("Items") if r["id"] == iid), {})
                 raise Problem("Not enough stock for %s %s: you have %s, trying to send %s. Fix the count in the Count tab first." % (nm.get("item", ""), nm.get("spec", ""), fmt(have), fmt(q)))
     store.append("Moves", [_move(i, -q, "good", "dispatch", ref, user, date, vehicle=vehicle.strip(), party=party.strip(), note=note) for i, q in need.items()])
+
+def last_price(store, party, item_id):
+    """Price per unit of the latest priced dispatch of this item to this customer (0 if none)."""
+    best = ("", "", 0.0)
+    for m in store.rows("Moves"):
+        if m["type"] == "dispatch" and m["item_id"] == item_id and f(m.get("price")) > 0 and str(m["void"]) not in ("1", "True", "true", "1.0") and party_match(m["party"], party):
+            best = max(best, (str(m["date"]), str(m["ts"]), f(m["price"])))
+    return best[2]
+
+def price_lines(store, d1, d2):
+    """Priced dispatch lines in a date range: list of dict(party, item_id, qty, price, value, date)."""
+    out = []
+    for m in store.rows("Moves"):
+        if m["type"] != "dispatch" or str(m["void"]) in ("1", "True", "true", "1.0") or m["bucket"] != "good": continue
+        if not (d1 <= str(m["date"]) <= d2): continue
+        out.append(dict(party=" ".join(str(m["party"]).split()) or "(no customer)", item_id=m["item_id"], qty=-f(m["qty"]), price=f(m.get("price")), date=str(m["date"])))
+    return out
+
+def set_item_price(store, item_id, price):
+    it = next((x for x in store.rows("Items") if x["id"] == item_id), None)
+    if not it: raise Problem("Item not found.")
+    p = f(price)
+    if p < 0: raise Problem("Price cannot be negative.")
+    row = dict(it); row["price"] = round(p, 2); store.update("Items", it["_r"], row)
+
 
 def add_stock(store, user, item_id, qty, date, note="", ref=""):
     """Opening / extra stock: simply adds to good stock."""
@@ -390,7 +415,7 @@ def dispatch_load(store, ref):
     return dict(ref=trip, date=m0["date"], vehicle=m0["vehicle"], user=m0["user"], note=m0["note"], drops=list(drops.items()),
                 party=", ".join(p for p in drops if p), lines=[l for v in drops.values() for l in v])
 
-def add_dispatch_trip(store, user, drops, vehicle, date, note="", allow_negative=False, trip="", trip_no=""):
+def add_dispatch_trip(store, user, drops, vehicle, date, note="", allow_negative=False, trip="", trip_no="", prices=None):
     """One vehicle, one or more customers. drops = [(party, [(item_id, qty)])]. All saved together or not at all."""
     drops = [(p, ls) for p, ls in drops if ls]
     if not drops: raise Problem("Add at least one item.")
@@ -411,7 +436,8 @@ def add_dispatch_trip(store, user, drops, vehicle, date, note="", allow_negative
     for k, (party, ls) in enumerate(drops):
         agg = {}
         for iid, q in ls: agg[iid] = agg.get(iid, 0.0) + q
-        rows += [_move(i, -q, "good", "dispatch", "%s.%d" % (trip, k), user, date, vehicle=vehicle, party=party.strip(), note=note, shift=str(trip_no or "")) for i, q in agg.items()]
+        rows += [_move(i, -q, "good", "dispatch", "%s.%d" % (trip, k), user, date, vehicle=vehicle, party=party.strip(), note=note, shift=str(trip_no or ""),
+                       price=(round(float((prices or {}).get((party, i), 0)), 2) or "")) for i, q in agg.items()]
     store.append("Moves", rows)
 
 def add_order(store, user, party, item_id, qty, due, note=""):
