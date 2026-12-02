@@ -5,7 +5,7 @@ import pandas as pd
 from store import SCHEMA, new_id, stamp, today, hash_pin, check_hash, token_hash, new_token, now
 from datetime import timedelta, date as _date
 
-LOGIC_VERSION = "2026-12-02-b"
+LOGIC_VERSION = "2026-12-02-c"
 BUCKETS = ["good", "hold", "bgrade", "recycle", "scrap"]
 BUCKET_NAME = {"good": "Good stock", "hold": "On hold (returns)", "bgrade": "B-grade", "recycle": "To recycle", "scrap": "Scrap"}
 ROLES = ["admin", "supervisor", "operator", "loader", "sales"]
@@ -415,14 +415,42 @@ def dispatch_load(store, ref):
     return dict(ref=trip, date=m0["date"], vehicle=m0["vehicle"], user=m0["user"], note=m0["note"], drops=list(drops.items()),
                 party=", ".join(p for p in drops if p), lines=[l for v in drops.values() for l in v])
 
-def add_dispatch_trip(store, user, drops, vehicle, date, note="", allow_negative=False, trip="", trip_no="", prices=None):
-    """One vehicle, one or more customers. drops = [(party, [(item_id, qty)])]. All saved together or not at all."""
+def join_trip(store, vehicle, day, trip_no):
+    """Make every saved dispatch of this vehicle, day and trip one trip (one slip). Returns (trip id, next drop number) or None if nothing is saved yet."""
+    v = "".join(str(vehicle).upper().split()); tn = str(trip_no or "").strip() or "1"
+    rows = [m for m in store.rows("Moves") if m["type"] == "dispatch" and str(m["void"]) not in ("1", "True", "true", "1.0") and m["date"] == day
+            and "".join(str(m["vehicle"]).upper().split()) == v and (str(m["shift"]).strip() or "1") == tn]
+    if not rows: return None
+    def kk(ref):
+        s = str(ref).split(".")[1] if "." in str(ref) else "0"
+        return int(s) if s.isdigit() else 0
+    main = trip_of(rows[0]["ref"]); nxt = max(kk(m["ref"]) for m in rows if trip_of(m["ref"]) == main) + 1
+    for other in dict.fromkeys(trip_of(m["ref"]) for m in rows):
+        if other == main: continue
+        part = [m for m in rows if trip_of(m["ref"]) == other]; base = nxt; hi = 0
+        for m in part:
+            hi = max(hi, kk(m["ref"])); row = dict(m); row["ref"] = "%s.%d" % (main, base + kk(m["ref"])); store.update("Moves", m["_r"], row)
+        nxt = base + hi + 1
+    return main, nxt
+
+def trip_ref(store, vehicle, day, trip_no):
+    """The slip reference (trip id + .0) of a vehicle's saved trip."""
+    v = "".join(str(vehicle).upper().split()); tn = str(trip_no or "").strip() or "1"
+    for m in store.rows("Moves"):
+        if m["type"] == "dispatch" and str(m["void"]) not in ("1", "True", "true", "1.0") and m["date"] == day and "".join(str(m["vehicle"]).upper().split()) == v and (str(m["shift"]).strip() or "1") == tn:
+            return trip_of(m["ref"]) + ".0"
+    return ""
+
+def add_dispatch_trip(store, user, drops, vehicle, date, note="", allow_negative=False, trip="", trip_no="", prices=None, join=False):
+    """One vehicle, one or more customers. drops = [(party, [(item_id, qty)])]. All saved together or not at all. join=True: the vehicle already has this trip saved, so the new customers go into that same trip (one slip)."""
     drops = [(p, ls) for p, ls in drops if ls]
     if not drops: raise Problem("Add at least one item.")
     vehicle = " ".join(vehicle.upper().split())
     if not vehicle: raise Problem("Type the vehicle number.")
     trip = trip or new_id()
-    if already(store, trip + ".0"): return
+    if join:
+        if any(str(m["id"]).startswith(trip + "j") for m in store.rows("Moves")[-400:]): return
+    elif already(store, trip + ".0"): return
     need = {}
     for _, ls in drops:
         for iid, q in ls: need[iid] = need.get(iid, 0.0) + check_qty(q)
@@ -432,12 +460,17 @@ def add_dispatch_trip(store, user, drops, vehicle, date, note="", allow_negative
             if q > have + 1e-9:
                 nm = next((r for r in store.rows("Items") if r["id"] == iid), {})
                 raise Problem("Not enough stock for %s %s: you have %s, trying to send %s in total. Fix the count in the Count tab first." % (nm.get("item", ""), nm.get("spec", ""), fmt(have), fmt(q)))
-    rows = []
+    rows = []; tid = trip; k0 = 0
+    if join:
+        jt = join_trip(store, vehicle, date, trip_no)
+        if jt: tid, k0 = jt
     for k, (party, ls) in enumerate(drops):
         agg = {}
         for iid, q in ls: agg[iid] = agg.get(iid, 0.0) + q
-        rows += [_move(i, -q, "good", "dispatch", "%s.%d" % (trip, k), user, date, vehicle=vehicle, party=party.strip(), note=note, shift=str(trip_no or ""),
+        rows += [_move(i, -q, "good", "dispatch", "%s.%d" % (tid, k0 + k), user, date, vehicle=vehicle, party=party.strip(), note=note, shift=str(trip_no or ""),
                        price=(round(float((prices or {}).get((party, i), 0)), 2) or "")) for i, q in agg.items()]
+    if join:
+        for n, r in enumerate(rows): r["id"] = "%sj%d" % (trip, n)
     store.append("Moves", rows)
 
 def add_order(store, user, party, item_id, qty, due, note=""):

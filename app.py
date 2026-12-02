@@ -12,7 +12,7 @@ import importlib
 import logic as L
 import wa
 import store as _store
-RELEASE = "2026-12-02-b"        # change on every release; it makes the app reload its own parts after an update
+RELEASE = "2026-12-02-c"        # change on every release; it makes the app reload its own parts after an update
 if getattr(L, "LOGIC_VERSION", None) != RELEASE or "Fleet" not in _store.SCHEMA:
     importlib.reload(_store); importlib.reload(L)
 from store import Store, LocalBackend, SheetsBackend, today, new_id, SCHEMA
@@ -503,10 +503,12 @@ def screen_production():
 def trip_no_pick(vehicle, day, key):
     """If this vehicle already has a dispatch saved for the day, ask whether this is the same trip or another one. Returns the trip number to save ('' for trip 1)."""
     done = L.vehicle_trip_nos(S.rows("Moves"), vehicle or "", day) if (vehicle or "").strip() else []
+    st.session_state["_same_trip"] = False
     if not done: return ""
     nxt = str(max(int(x) for x in done if x.isdigit()) + 1) if any(x.isdigit() for x in done) else "2"
-    ch = st.radio("%s already has a dispatch saved on this date (trip %s). This load is:" % (" ".join(vehicle.upper().split()), ", ".join(done)), ["The same trip (more customers)", "Another trip (it came back and went again)"], key=key)
-    return "" if ch.startswith("The same") else nxt
+    ch = st.radio("%s already has a dispatch saved on this date (trip %s). This load is:" % (" ".join(vehicle.upper().split()), ", ".join(done)), ["The same trip (more customers). One slip for all customers", "Another trip (it came back and went again)"], key=key)
+    st.session_state["_same_trip"] = ch.startswith("The same")
+    return ("" if done[-1] == "1" else done[-1]) if ch.startswith("The same") else nxt
 
 
 def dispatch_draft_save(cart):
@@ -627,7 +629,7 @@ def screen_dispatch():
             for c in cart:
                 if cprice(c): k_ = (c[4], c[0]); q0, v0 = pv.get(k_, (0.0, 0.0)); pv[k_] = (q0 + c[1], v0 + c[1] * cprice(c))
             prices = {k_: v0 / q0 for k_, (q0, v0) in pv.items() if q0 > 0}
-            if run(L.add_dispatch_trip, ME, drops, veh or "", str(ddate), note, neg, trip, tno, prices, ok="Dispatch saved"):
+            if run(L.add_dispatch_trip, ME, drops, veh or "", str(ddate), note, neg, trip, tno, prices, bool(st.session_state.get("_same_trip")), ok="Dispatch saved"):
                 if setlist:
                     try:
                         for iid_ in {c[0] for c in cart if cprice(c)}:
@@ -646,7 +648,7 @@ def screen_dispatch():
                         res = L.apply_dispatch_to_orders(S, ticked[gp], lines); n_ord += len(res); n_fin += sum(1 for x in res if x[3])
                     except Exception as e: act("orders_ticked", str(e)[:120], "error")
                 if n_ord: act("orders_ticked", "%d orders" % n_ord); msg = "%d order(s) updated, %d finished" % (n_ord, n_fin)
-                st.session_state["last_slip"] = trip + ".0"; st.session_state["last_slip_msg"] = msg
+                st.session_state["last_slip"] = (L.trip_ref(S, veh, str(ddate), tno) if st.session_state.get("_same_trip") else "") or trip + ".0"; st.session_state["last_slip_msg"] = msg
                 burn("disp"); st.session_state["cart"] = []; st.session_state["_dd_back"] = False; dispatch_draft_save([]); st.rerun()
     ls = st.session_state.get("last_slip")
     if ls and not cart:
@@ -1628,8 +1630,8 @@ def wa_review(parsed, tag):
             if any(m["ref"] == trip + ".0" for m in S.rows("Moves")): st.warning("This exact dispatch is already saved.")
             else:
               try:
-                L.add_dispatch_trip(S, ME, drops, vehicle, str(dt), "From WhatsApp", neg, trip, tno)
-                wa_draft_done(); act("wa_dispatch", "%d customers %s" % (len(drops), dt)); st.success("Dispatch saved."); st.session_state["last_slip"] = trip + ".0"; slip_button(trip + ".0", "Download vehicle slip (PDF)", tag + "_slip")
+                L.add_dispatch_trip(S, ME, drops, vehicle, str(dt), "From WhatsApp", neg, trip, tno, None, bool(st.session_state.get("_same_trip")))
+                wa_draft_done(); act("wa_dispatch", "%d customers %s" % (len(drops), dt)); st.success("Dispatch saved."); _lr = (L.trip_ref(S, vehicle, str(dt), tno) if st.session_state.get("_same_trip") else "") or trip + ".0"; st.session_state["last_slip"] = _lr; slip_button(_lr, "Download vehicle slip (PDF)", tag + "_slip")
               except L.Problem as e: st.error(str(e))
               except Exception as e: st.error("Could not save. (%s)" % str(e)[:160])
 
