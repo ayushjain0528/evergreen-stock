@@ -12,7 +12,7 @@ import importlib
 import logic as L
 import wa
 import store as _store
-RELEASE = "2026-12-02-e"        # change on every release; it makes the app reload its own parts after an update
+RELEASE = "2026-12-03-a"        # change on every release; it makes the app reload its own parts after an update
 if getattr(L, "LOGIC_VERSION", None) != RELEASE or "Fleet" not in _store.SCHEMA:
     importlib.reload(_store); importlib.reload(L)
 from store import Store, LocalBackend, SheetsBackend, today, new_id, SCHEMA
@@ -627,11 +627,35 @@ def screen_dispatch():
             if len(groups) > 1 or gp: st.markdown("**→ %s**" % (gp or "(no customer named)"))
             for i, c in enumerate(cart):
                 if c[4] != gp: continue
-                a, pc, b = st.columns([4, 2, 1]); _bt = L.bags_text(c[1], packs.get(c[0], 0)); a.write("%s %s%s — %s  \n:%s[In stock: %s]" % (L.fmt(c[1]), c[3], (" (%s)" % _bt) if _bt else "", c[2], "red" if c[1] > instock(c[0]) + 1e-9 else "gray", L.fmt(instock(c[0]))))
+                a, pc, b, ed = st.columns([4, 2, 1, 1]); _bt = L.bags_text(c[1], packs.get(c[0], 0)); a.write("%s %s%s — %s  \n:%s[In stock: %s]" % (L.fmt(c[1]), c[3], (" (%s)" % _bt) if _bt else "", c[2], "red" if c[1] > instock(c[0]) + 1e-9 else "gray", L.fmt(instock(c[0]))))
                 _pk = packs.get(c[0], 0) or 0; _mult = _pk if _pk > 0 else 1.0; _cur = (cprice(c) or 0.0) * _mult
                 _new = pc.number_input("₹ per %s" % ("bag" if _pk > 0 else c[3].rstrip("s")), min_value=0.0, value=float(round(_cur, 2)), step=10.0, format="%g", key="pr_%d_%s_%d" % (i, c[0], len(cart)))
                 if abs(_new - _cur) > 1e-9: cart[i] = tuple(c[:5]) + (_new / _mult,); dispatch_draft_save(cart)
-                if b.button("✖", key="rm%d" % i): cart.pop(i); dispatch_draft_save(cart); st.rerun()
+                if b.button("✖", key="rm%d" % i): cart.pop(i); dispatch_draft_save(cart); st.session_state["_edl"] = None; st.rerun()
+                if ed.button("✏️", key="ed%d" % i, help="Change brand / item, quantity or price"): st.session_state["_edl"] = None if st.session_state.get("_edl") == i else i; st.rerun()
+                if st.session_state.get("_edl") == i:
+                    with st.container(border=True):
+                        fin = items[(items["kind"] == "finished")] if "kind" in items.columns else items
+                        cur_name = c[2]
+                        order = sorted(fin.index, key=lambda ix: (0 if fin.loc[ix, "name"] == cur_name else 1, str(fin.loc[ix, "brand"]), str(fin.loc[ix, "name"])))
+                        lab = {ix: "%s | %s  (in stock %s)" % (fin.loc[ix, "brand"], fin.loc[ix, "name"], L.fmt(instock(fin.loc[ix, "id"]))) for ix in order}
+                        cur_ix = next((ix for ix in order if fin.loc[ix, "id"] == c[0]), order[0] if order else None)
+                        st.caption("Same item in other brands is listed first. Pick the brand/item, then fix the quantity or price if needed.")
+                        pick_ix = st.selectbox("Brand / item", order, index=order.index(cur_ix) if cur_ix in order else 0, format_func=lambda ix: lab[ix], key="ed_it_%d_%d" % (i, len(cart)))
+                        nid = fin.loc[pick_ix, "id"]; npk = packs.get(nid, 0) or 0
+                        if npk > 0:
+                            nq = st.number_input("Bags (%g rolls each)" % npk, min_value=0.0, value=float(round(c[1] / npk, 3)), step=1.0, format="%g", key="ed_q_%d_%d" % (i, len(cart))) * npk
+                        else:
+                            nq = st.number_input("Quantity (%s)" % fin.loc[pick_ix, "unit"], min_value=0.0, value=float(c[1]), step=1.0, format="%g", key="ed_q_%d_%d" % (i, len(cart)))
+                        _m2 = npk if npk > 0 else 1.0
+                        np2 = st.number_input("₹ per %s" % ("bag" if npk > 0 else str(fin.loc[pick_ix, "unit"]).rstrip("s")), min_value=0.0, value=float(round((cprice(c) or 0.0) * _m2, 2)), step=10.0, format="%g", key="ed_p_%d_%d_%s" % (i, len(cart), nid))
+                        s1, s2 = st.columns(2)
+                        if s1.button("Apply change", type="primary", key="ed_ok_%d" % i):
+                            if nq <= 0: st.error("Quantity must be more than zero.")
+                            else:
+                                cart[i] = (nid, float(nq), fin.loc[pick_ix, "name"], fin.loc[pick_ix, "unit"], c[4], np2 / _m2)
+                                st.session_state["_edl"] = None; dispatch_draft_save(cart); act("dispatch_line_edit", "%s -> %s" % (c[0], nid)); st.rerun()
+                        if s2.button("Cancel", key="ed_no_%d" % i): st.session_state["_edl"] = None; st.rerun()
         _tot = sum(c[1] * (cprice(c) or 0.0) for c in cart)
         if _tot > 0: st.write("**Value of this dispatch: %s**%s" % (L.money(_tot), "" if all(cprice(c) for c in cart) else "  (some lines have no price)"))
         setlist = st.checkbox("Also make these prices the items' list price (used for stock value)", value=False, key="d_setlist") if CAN_MANAGE else False
@@ -651,6 +675,7 @@ def screen_dispatch():
             try:
                 for gp in groups:
                     L.bill_save(S, ME, gp, [(c[0], c[1], c[2], c[3], c[5] if len(c) > 5 else 0) for c in cart if c[4] == gp])
+                for _b in st.session_state.get("_bill_ids", []): L.bill_clear(S, _b)
                 act("bill_saved", ", ".join(g for g in groups if g)[:120])
                 st.session_state["cart"] = []; st.session_state["_bill_ids"] = []; st.session_state["_dd_back"] = False; dispatch_draft_save([]); st.toast("Saved as billed. Find it under Billed, waiting to load.", icon="✅"); st.rerun()
             except L.Problem as e: st.error(str(e))
