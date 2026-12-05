@@ -12,7 +12,7 @@ import importlib
 import logic as L
 import wa
 import store as _store
-RELEASE = "2026-12-03-a"        # change on every release; it makes the app reload its own parts after an update
+RELEASE = "2026-12-03-b"        # change on every release; it makes the app reload its own parts after an update
 if getattr(L, "LOGIC_VERSION", None) != RELEASE or "Fleet" not in _store.SCHEMA:
     importlib.reload(_store); importlib.reload(L)
 from store import Store, LocalBackend, SheetsBackend, today, new_id, SCHEMA
@@ -524,7 +524,10 @@ def cprice(c):
     except Exception: return None
 
 def default_price(party, iid, lp):
-    """What to suggest: the last price this customer paid for the item, else the list price."""
+    """A price is stored only when typed. New lines start without one (0); the last price is only shown as a hint."""
+    return 0.0
+
+def price_hint(party, iid, lp):
     return L.last_price(S, party or "", iid) or lp or 0.0
 
 
@@ -629,7 +632,9 @@ def screen_dispatch():
                 if c[4] != gp: continue
                 a, pc, b, ed = st.columns([4, 2, 1, 1]); _bt = L.bags_text(c[1], packs.get(c[0], 0)); a.write("%s %s%s — %s  \n:%s[In stock: %s]" % (L.fmt(c[1]), c[3], (" (%s)" % _bt) if _bt else "", c[2], "red" if c[1] > instock(c[0]) + 1e-9 else "gray", L.fmt(instock(c[0]))))
                 _pk = packs.get(c[0], 0) or 0; _mult = _pk if _pk > 0 else 1.0; _cur = (cprice(c) or 0.0) * _mult
-                _new = pc.number_input("₹ per %s" % ("bag" if _pk > 0 else c[3].rstrip("s")), min_value=0.0, value=float(round(_cur, 2)), step=10.0, format="%g", key="pr_%d_%s_%d" % (i, c[0], len(cart)))
+                _hint = price_hint(c[4], c[0], lists.get(c[0], 0.0)) * _mult
+                _new = pc.number_input("₹ per %s" % ("bag" if _pk > 0 else c[3].rstrip("s")), min_value=0.0, value=(float(round(_cur, 2)) if _cur > 0 else None), step=10.0, format="%g", key="pr_%d_%s_%d" % (i, c[0], len(cart)), placeholder=("last ₹%s" % L.fmt(round(_hint, 2))) if _hint else "price")
+                _new = _new or 0.0
                 if abs(_new - _cur) > 1e-9: cart[i] = tuple(c[:5]) + (_new / _mult,); dispatch_draft_save(cart)
                 if b.button("✖", key="rm%d" % i): cart.pop(i); dispatch_draft_save(cart); st.session_state["_edl"] = None; st.rerun()
                 if ed.button("✏️", key="ed%d" % i, help="Change brand / item, quantity or price"): st.session_state["_edl"] = None if st.session_state.get("_edl") == i else i; st.rerun()
@@ -658,7 +663,7 @@ def screen_dispatch():
                         if s2.button("Cancel", key="ed_no_%d" % i): st.session_state["_edl"] = None; st.rerun()
         _tot = sum(c[1] * (cprice(c) or 0.0) for c in cart)
         if _tot > 0: st.write("**Value of this dispatch: %s**%s" % (L.money(_tot), "" if all(cprice(c) for c in cart) else "  (some lines have no price)"))
-        setlist = st.checkbox("Also make these prices the items' list price (used for stock value)", value=False, key="d_setlist") if CAN_MANAGE else False
+        setlist = False
         neg = st.checkbox("Allow sending more than stock (admin only)", value=False) if IS_ADMIN else False
         tno = trip_no_pick(veh, str(ddate), "d_tno")
         note = st.text_input("Note (optional)", key="d_note")
