@@ -12,7 +12,7 @@ import importlib
 import logic as L
 import wa
 import store as _store
-RELEASE = "2026-12-03-b"        # change on every release; it makes the app reload its own parts after an update
+RELEASE = "2026-12-05-a"        # change on every release; it makes the app reload its own parts after an update
 if getattr(L, "LOGIC_VERSION", None) != RELEASE or "Fleet" not in _store.SCHEMA:
     importlib.reload(_store); importlib.reload(L)
 from store import Store, LocalBackend, SheetsBackend, today, new_id, SCHEMA
@@ -322,8 +322,8 @@ def screen_stock():
     with st.expander("Today's movement (%d items)" % len(tm), expanded=not tm.empty):
         if tm.empty: st.caption("Nothing recorded today yet.")
         else: df_share("Today's movement", tm)
-    cols = ["category", "brand", "name", "unit", "good", "hold"] + (["price", "value"] if IS_ADMIN else [])
-    out = v[cols].rename(columns={"category": "Category", "brand": "Brand", "name": "Item", "unit": "Unit", "good": "In stock", "hold": "On hold", "price": "Price", "value": "Value"})
+    cols = ["category", "brand", "name", "unit", "good", "hold"] + (["price", "avg_m", "value"] if IS_ADMIN else [])
+    out = v[cols].rename(columns={"category": "Category", "brand": "Brand", "name": "Item", "unit": "Unit", "good": "In stock", "hold": "On hold", "price": "List price", "avg_m": "Avg sold this month", "value": "Value"})
     cfg = {"In stock": st.column_config.NumberColumn(format="%g"), "On hold": st.column_config.NumberColumn(format="%g")}
     if IS_ADMIN:
         cfg.update({"Price": st.column_config.NumberColumn(format="₹%g")}); out["Value"] = out["Value"].map(L.money)
@@ -1278,10 +1278,10 @@ def screen_reports():
         c1, c2, c3 = st.columns(3); c1.metric("Items", len(v)); c2.metric("Total quantity", L.fmt(v["good"].sum()))
         if IS_ADMIN: c3.metric("Stock value", L.money(v["value"].sum()))
         else: c3.metric("On hold", L.fmt(v["hold"].sum()))
-        cols = ["category", "brand", "name", "unit", "good", "hold"] + (["price", "value"] if IS_ADMIN else [])
+        cols = ["category", "brand", "name", "unit", "good", "hold"] + (["price", "avg_m", "value"] if IS_ADMIN else [])
         cc = {"category": "Category", "brand": "Brand", "name": "Item", "unit": "Unit", "good": st.column_config.NumberColumn("In stock", format="%g"), "hold": st.column_config.NumberColumn("On hold", format="%g")}
         if IS_ADMIN: cc.update({"price": st.column_config.NumberColumn("Price", format="₹%g"), "value": "Value"}); v = v.assign(value=v["value"].map(L.money))
-        df_share("Stock, " + cat if cat != cats[0] else "Stock", v[cols].rename(columns={"category": "Category", "brand": "Brand", "name": "Item", "unit": "Unit", "good": "In stock", "hold": "On hold", "price": "Price", "value": "Value"}))
+        df_share("Stock, " + cat if cat != cats[0] else "Stock", v[cols].rename(columns={"category": "Category", "brand": "Brand", "name": "Item", "unit": "Unit", "good": "In stock", "hold": "On hold", "price": "List price", "avg_m": "Avg sold this month", "value": "Value"}))
         st.download_button("Download stock sheet (CSV)", v[cols].to_csv(index=False), "stock.csv", "text/csv")
 
     with t_made:

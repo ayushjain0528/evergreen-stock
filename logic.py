@@ -5,7 +5,7 @@ import pandas as pd
 from store import SCHEMA, new_id, stamp, today, hash_pin, check_hash, token_hash, new_token, now
 from datetime import timedelta, date as _date
 
-LOGIC_VERSION = "2026-12-03-b"
+LOGIC_VERSION = "2026-12-05-a"
 BUCKETS = ["good", "hold", "bgrade", "recycle", "scrap"]
 BUCKET_NAME = {"good": "Good stock", "hold": "On hold (returns)", "bgrade": "B-grade", "recycle": "To recycle", "scrap": "Scrap"}
 ROLES = ["admin", "supervisor", "operator", "loader", "sales"]
@@ -83,7 +83,19 @@ def stock_table(items, moves):
         if b not in p.columns: p[b] = 0.0
     p = p[BUCKETS]
     out = items.set_index("id").join(p).fillna({b: 0.0 for b in BUCKETS})
-    out["value"] = out["good"] * out["price"] / out["pack"].where(out["pack"] > 0, 1.0)   # items sold in bags: the list price is per bag, stock is in rolls
+    listrate = out["price"] / out["pack"].where(out["pack"] > 0, 1.0)   # items sold in bags: the list price is per bag, stock is in rolls
+    # average price actually sold this month (priced dispatch lines only); stock is valued at it, and at the list price when nothing was priced this month
+    out["avg_m"] = 0.0
+    try:
+        mon = str(today())[:7]
+        d = live[(live["type"] == "dispatch") & (live["bucket"] == "good") & (live["date"].astype(str).str[:7] == mon)].copy()
+        d["pr"] = d["price"].map(f); d["q"] = -d["qty"]; d = d[(d["pr"] > 0) & (d["q"] > 0)]
+        if len(d):
+            d["v"] = d["q"] * d["pr"]; g = d.groupby("item_id")[["v", "q"]].sum(); avg = (g["v"] / g["q"]).round(2)
+            out["avg_m"] = out.index.map(lambda i: float(avg.get(i, 0.0)))
+    except Exception: pass
+    out["rate"] = out["avg_m"].where(out["avg_m"] > 0, listrate)
+    out["value"] = out["good"] * out["rate"]
     return out.reset_index().rename(columns={"index": "id"})
 
 def list_values(rows, kind):
