@@ -5,12 +5,12 @@ import pandas as pd
 from store import SCHEMA, new_id, stamp, today, hash_pin, check_hash, token_hash, new_token, now
 from datetime import timedelta, date as _date
 
-LOGIC_VERSION = "2026-12-05-a"
+LOGIC_VERSION = "2026-12-07-a"
 BUCKETS = ["good", "hold", "bgrade", "recycle", "scrap"]
 BUCKET_NAME = {"good": "Good stock", "hold": "On hold (returns)", "bgrade": "B-grade", "recycle": "To recycle", "scrap": "Scrap"}
 ROLES = ["admin", "supervisor", "operator", "loader", "sales"]
 NAV = {
-    "admin":      ["Stock", "Production", "Dispatch", "Orders", "Customers", "Inward", "Add Stock", "WhatsApp", "Returns", "Raw & Waste", "Count", "Transport", "Sprinkler loads", "Day book", "Prices", "Summary", "Reports", "Fix entries", "Admin"],
+    "admin":      ["Stock", "Production", "Dispatch", "Orders", "Customers", "Inward", "Add Stock", "WhatsApp", "Returns", "Raw & Waste", "Count", "Transport", "Sprinkler loads", "Day book", "Prices", "Summary", "Reports", "Fix entries", "Tally matching", "Admin"],
     "supervisor": ["Stock", "Production", "Dispatch", "Orders", "Customers", "Inward", "Add Stock", "WhatsApp", "Returns", "Raw & Waste", "Count", "Transport", "Sprinkler loads", "Day book", "Prices", "Summary", "Reports", "Fix entries"],
     "operator":   ["Stock", "Production", "Inward", "Add Stock", "Raw & Waste", "Count"],
     "loader":     ["Stock", "Dispatch", "Customers", "Inward", "Returns"],
@@ -1119,3 +1119,78 @@ def item_movement(store, days=60):
         tag = "Dead stock" if (stock > 0 and sent <= 0) else ("Fast" if (cover is not None and cover < 14) else ("Slow" if (cover is not None and cover > 90) else "Normal"))
         out.append(dict(Item="%s %s" % (row["brand"], row["name"]), Category=row["category"], Unit=row["unit"], Stock=stock, Made=made, Sent=sent, Last_sent=last, Cover_days=cover, Tag=tag))
     return pd.DataFrame(out, columns=["Item", "Category", "Unit", "Stock", "Made", "Sent", "Last_sent", "Cover_days", "Tag"])
+
+
+# ---------- Tally link: matching of Tally item and party names to the stock app ----------
+def _norm_item(s):
+    s = str(s).lower().replace("&quot;", '"').replace("mtrs", "mtr").replace("mts", "mtr").replace("ventury", "venturi").replace("tickness", "thickness").replace("ballvalve", "ball valve").replace("flesh", "flush").replace("hydrcyclone", "hydrocyclone")
+    s = re.sub(r"(\d)\s*(mil|mill|mtr|cm|mm|kg|lph|m3|m³)\b", lambda m: m.group(1) + ("mil" if m.group(2) == "mill" else m.group(2).replace("m³", "m3")), s)
+    return s
+
+def _tok(s):
+    s = _norm_item(s)
+    nums = set(re.findall(r"\d+(?:\.\d+)?(?:mil|mtr|cm|mm|kg|lph|m3)", s))
+    words = set(re.findall(r"[a-z]{3,}", s)) - {"evergreen", "the", "per", "roll", "nos", "with", "and"}
+    return nums, words
+
+_KEYWORDS = {"flush", "ball", "throttle", "bypass", "venturi", "manifold", "filter", "filters", "sprinkler", "dripper", "drippers", "micro", "tube", "microtube", "rain", "screen", "disc", "sand", "hydrocyclone", "return", "release", "buffer"}
+
+def suggest_item(tally_name, items):
+    """Best guess of the app item for a Tally item name: shared number+unit tokens (8mil, 800mtr, 20cm, 63mm) and key words. Returns (item_id, score) or ('', 0)."""
+    tn, tw = _tok(tally_name)
+    if not tn and not tw: return "", 0
+    best = ("", 0.0)
+    for _, r in items.iterrows():
+        if r.get("kind") != "finished": continue
+        txt = "%s %s %s %s" % (r["item"], r["spec"], r["brand"], r.get("category", ""))
+        an, aw = _tok(txt)
+        if "bv" in _norm_item(txt):
+            m = re.search(r"(\d+)bv", _norm_item(txt)); an = an | ({m.group(1) + "mm"} if m else set())
+        if tn and not (tn & an): continue
+        miss = len(tn - an)
+        key = tw & _KEYWORDS
+        if key and not (key & aw): continue      # e.g. a Tally 'Flush Valve' must not be guessed as a 'Ball valve'
+        if miss: continue            # every size in the Tally name (8mil, 800mtr, 20cm...) must be in the app item, otherwise no guess
+        score = 3.0 * len(tn & an) - 2.0 * miss + 1.0 * len(tw & aw) - 0.3 * len(an - tn)
+        if str(r.get("brand", "")).strip().lower() == "evergreen": score += 0.5
+        if str(r.get("active", "1")) in ("1", "True", "true", "1.0") or r.get("active") is True: score += 0.3
+        if score > best[1]: best = (r["id"], score)
+    return (best[0], round(best[1], 1)) if best[1] >= 4.5 else ("", 0)
+
+def suggest_party(tally_name, parties):
+    """Best guess of the app's customer name for a Tally party: Tally writes 'Name - Place', the app often just the name."""
+    def toks(x): return set(re.findall(r"[a-z0-9]{3,}", str(x).lower())) - {"ent", "enterprises", "traders", "agro", "the", "and"}
+    t = toks(tally_name)
+    if not t: return ""
+    best = ("", 0.0)
+    for p in parties:
+        a = toks(p); inter = len(t & a)
+        if not inter: continue
+        sc = inter / max(len(a), 1) * 0.5 + inter / max(len(t), 1) * 0.5
+        if sc > best[1]: best = (p, sc)
+    return best[0] if best[1] >= 0.6 else ""
+
+def tally_map_rows(store, kind=None):
+    return [r for r in store.rows("TallyMap") if (kind is None or r["kind"] == kind)]
+
+def tally_seed(store, seed, items, parties):
+    """Fill the TallyMap tab from the list of names read from Tally (done once; later runs only add names not already there)."""
+    have = {(r["kind"], r["tally_name"].strip().lower()) for r in store.rows("TallyMap")}
+    new = []
+    for x in seed.get("items", []):
+        if ("item", x["name"].strip().lower()) in have: continue
+        sid, sc = suggest_item(x["name"], items)
+        unit = (x.get("unit") or "").lower()
+        nm_l = x["name"].lower()
+        if unit in ("mtr", "set", "") or "pvc" in nm_l or "sprinkler pipe" in nm_l or "lateral pipe" in nm_l and unit != "roll": sid, sc = "", 0; status = "skip"
+        else: status = "check" if sid else "pick"
+        new.append(dict(kind="item", tally_name=x["name"], app_value=sid, status=status, count=x.get("count", 0), note=("guess score %s" % sc) if sid else "", ts=stamp(), user="auto"))
+    for x in seed.get("parties", []):
+        if ("party", x["name"].strip().lower()) in have: continue
+        sp = suggest_party(x["name"], parties)
+        new.append(dict(kind="party", tally_name=x["name"], app_value=sp, status="check" if sp else "new", count=x.get("count", 0), note="GSTIN " + str(x.get("gstin", "")), ts=stamp(), user="auto"))
+    if new: store.append("TallyMap", new)
+    return len(new)
+
+def tally_map_set(store, row_r, kind, tally_name, app_value, status, user):
+    store.update("TallyMap", row_r, dict(kind=kind, tally_name=tally_name, app_value=app_value, status=status, count="", note="set by %s" % user, ts=stamp(), user=user))
