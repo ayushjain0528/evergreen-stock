@@ -5,7 +5,7 @@ import pandas as pd
 from store import SCHEMA, new_id, stamp, today, hash_pin, check_hash, token_hash, new_token, now
 from datetime import timedelta, date as _date
 
-LOGIC_VERSION = "2026-12-07-e"
+LOGIC_VERSION = "2026-12-07-f"
 BUCKETS = ["good", "hold", "bgrade", "recycle", "scrap"]
 BUCKET_NAME = {"good": "Good stock", "hold": "On hold (returns)", "bgrade": "B-grade", "recycle": "To recycle", "scrap": "Scrap"}
 ROLES = ["admin", "supervisor", "operator", "loader", "sales"]
@@ -666,6 +666,31 @@ def customer_history(items_rows, moves_rows, text, d1, d2):
         it = items.loc[m["item_id"]] if m["item_id"] in items.index else None
         out.append(dict(Date=m["date"], Customer=p or "(no customer named)", Vehicle=m["vehicle"], Item=(it["brand"] + " | " + it["name"]) if it is not None else m["item_id"], Qty=abs(f(m["qty"])), Unit=it["unit"] if it is not None else ""))
     return pd.DataFrame(out, columns=["Date", "Customer", "Vehicle", "Item", "Qty", "Unit"]).sort_values(["Customer", "Date"], ascending=[True, False]) if out else pd.DataFrame(columns=["Date", "Customer", "Vehicle", "Item", "Qty", "Unit"])
+
+def customer_ledger(items_rows, moves_rows, party, d1, d2):
+    """Everything sent to ONE customer (exact name, ignoring capitals and spaces) between d1 and d2, with the price typed at dispatch.
+    Returns a list of dict(date, vehicle, item, qty, unit, rate, amount); rate/amount are 0 when no price was typed."""
+    items = items_df(items_rows, False).set_index("id"); key = " ".join(str(party).lower().split()); out = []
+    for m in moves_rows:
+        if m["type"] != "dispatch" or str(m["void"]) in ("1", "True", "true", "1.0") or m["bucket"] != "good" or not (d1 <= m["date"] <= d2): continue
+        if " ".join(str(m["party"]).lower().split()) != key: continue
+        it = items.loc[m["item_id"]] if m["item_id"] in items.index else None
+        q = abs(f(m["qty"])); pr = f(m.get("price"))
+        out.append(dict(date=m["date"], vehicle=" ".join(str(m["vehicle"]).split()), item=((it["brand"] + " | " + it["name"]) if it is not None else m["item_id"]),
+                        qty=q, unit=it["unit"] if it is not None else "", rate=pr, amount=round(q * pr, 2)))
+    return sorted(out, key=lambda r: (r["date"], r["vehicle"], r["item"]))
+
+def customer_ledger_rows(lines):
+    """Table rows for the PDF: date, vehicle, item, qty, rate, amount, with a subtotal after each date and a grand total."""
+    rows = []; day = None; dsum = 0.0; tot = 0.0; unpriced = 0
+    def close():
+        if day is not None and dsum: rows.append(("", "", "Total for " + day[8:] + "/" + day[5:7], "", "", money(dsum)))
+    for r in lines:
+        if r["date"] != day: close(); day = r["date"]; dsum = 0.0
+        dsum += r["amount"]; tot += r["amount"]; unpriced += (r["rate"] <= 0)
+        rows.append((r["date"][8:] + "/" + r["date"][5:7], r["vehicle"], r["item"], fmt(r["qty"]) + " " + r["unit"], (money(int(r["rate"])) + ("%.2f" % (r["rate"] - int(r["rate"])))[1:]) if r["rate"] > 0 else "-", money(r["amount"]) if r["rate"] > 0 else "-"))
+    close(); rows.append(("", "", "GRAND TOTAL", "", "", money(tot)))
+    return rows, tot, unpriced
 
 def vehicle_trip_nos(moves_rows, vehicle, day):
     """Trip numbers already saved for this vehicle on this day (a blank counts as trip 1)."""

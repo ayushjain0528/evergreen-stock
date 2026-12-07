@@ -51,7 +51,7 @@ def make_history_pdf(item, unit, stock, rows, who, period, opening=None):
     sm = ParagraphStyle("s", parent=ss["Normal"], fontSize=9, leading=12)
     cell = ParagraphStyle("c", parent=ss["Normal"], fontSize=8.5, leading=10.5)
     gray = ParagraphStyle("g", parent=cell, fontSize=7.5, leading=9, textColor=colors.HexColor("#666666"))
-    esc = lambda s: str(s or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    esc = lambda s: str(s or "").replace("₹", "Rs ").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     tin = sum(r["qty_in"] or 0 for r in rows if not r["void"]); tout = sum(r["qty_out"] or 0 for r in rows if not r["void"])
     story = [Paragraph("Evergreen Irrigation", h), Paragraph("<b>ITEM HISTORY</b>", sm), Spacer(1, 2 * mm),
              Paragraph("<b>%s</b>" % esc(item), ParagraphStyle("i", parent=sm, fontSize=12, leading=15)),
@@ -90,7 +90,7 @@ def make_table_pdf(title, sub, headers, rows, num=(), widths=None, who=""):
     sm = ParagraphStyle("s", parent=ss["Normal"], fontSize=9, leading=12)
     cell = ParagraphStyle("c", parent=ss["Normal"], fontSize=8.5, leading=10.5)
     cellr = ParagraphStyle("cr", parent=cell, alignment=2)
-    esc = lambda s: str(s or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    esc = lambda s: str(s or "").replace("₹", "Rs ").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     def mk(v, right):
         parts = str(v).split("\n"); t = esc(parts[0]) + "".join("<br/><font size=7.5 color='#666666'>%s</font>" % esc(p) for p in parts[1:])
         return Paragraph(t, cellr if right else cell)

@@ -12,7 +12,7 @@ import importlib
 import logic as L
 import wa
 import store as _store
-RELEASE = "2026-12-07-e"        # change on every release; it makes the app reload its own parts after an update
+RELEASE = "2026-12-07-f"        # change on every release; it makes the app reload its own parts after an update
 if getattr(L, "LOGIC_VERSION", None) != RELEASE or "Fleet" not in _store.SCHEMA:
     importlib.reload(_store); importlib.reload(L)
 from store import Store, LocalBackend, SheetsBackend, today, new_id, SCHEMA
@@ -563,8 +563,8 @@ def screen_dispatch():
             _pk0 = items.set_index("id")["pack"].to_dict(); _sel = []
             for b in _bills:
                 _tot = sum(float(l[1]) * float(l[4] or 0) for l in b["lines"])
-                _txt = "; ".join("%s %s %s" % (L.fmt(l[1]), l[3], l[2]) + ((" @ ₹%s" % L.fmt(float(l[4]) * (_pk0.get(l[0], 0) or 1))) if l[4] else "") for l in b["lines"])
-                if st.checkbox("**%s** (billed %s): %s%s" % (b["party"], str(b.get("date", ""))[5:], _txt, ("  = " + L.money(_tot)) if _tot else ""), key="bl_" + b["id"]): _sel.append(b)
+                _txt = "; ".join("%s %s %s" % (L.fmt(l[1]), l[3], l[2]) + ((" @ ₹%s" % L.fmt(float(l[4]) * (_pk0.get(l[0], 0) or 1))) if (l[4] and CAN_MANAGE) else "") for l in b["lines"])
+                if st.checkbox("**%s** (billed %s): %s%s" % (b["party"], str(b.get("date", ""))[5:], _txt, ("  = " + L.money(_tot)) if (_tot and CAN_MANAGE) else ""), key="bl_" + b["id"]): _sel.append(b)
             x1, x2 = st.columns(2)
             if _sel and x1.button("🚚 Load the ticked bills (%d) on this vehicle" % len(_sel), type="primary", key="bl_load"):
                 _cart0 = st.session_state.setdefault("cart", [])
@@ -633,8 +633,10 @@ def screen_dispatch():
                 a, pc, b, ed = st.columns([4, 2, 1, 1]); _bt = L.bags_text(c[1], packs.get(c[0], 0)); a.write("%s %s%s — %s  \n:%s[In stock: %s]" % (L.fmt(c[1]), c[3], (" (%s)" % _bt) if _bt else "", c[2], "red" if c[1] > instock(c[0]) + 1e-9 else "gray", L.fmt(instock(c[0]))))
                 _pk = packs.get(c[0], 0) or 0; _mult = _pk if _pk > 0 else 1.0; _cur = (cprice(c) or 0.0) * _mult
                 _hint = price_hint(c[4], c[0], lists.get(c[0], 0.0)) * _mult
-                _new = pc.number_input("₹ per %s" % ("bag" if _pk > 0 else c[3].rstrip("s")), min_value=0.0, value=(float(round(_cur, 2)) if _cur > 0 else None), step=10.0, format="%g", key="pr_%d_%s_%d" % (i, c[0], len(cart)), placeholder=("last ₹%s" % L.fmt(round(_hint, 2))) if _hint else "price")
-                _new = _new or 0.0
+                if CAN_MANAGE:
+                    _new = pc.number_input("₹ per %s" % ("bag" if _pk > 0 else c[3].rstrip("s")), min_value=0.0, value=(float(round(_cur, 2)) if _cur > 0 else None), step=10.0, format="%g", key="pr_%d_%s_%d" % (i, c[0], len(cart)), placeholder=("last ₹%s" % L.fmt(round(_hint, 2))) if _hint else "price")
+                    _new = _new or 0.0
+                else: _new = _cur      # staff never see or change prices; a price that came with a billed bill stays on the line
                 if abs(_new - _cur) > 1e-9: cart[i] = tuple(c[:5]) + (_new / _mult,); dispatch_draft_save(cart)
                 if b.button("✖", key="rm%d" % i): cart.pop(i); dispatch_draft_save(cart); st.session_state["_edl"] = None; st.rerun()
                 if ed.button("✏️", key="ed%d" % i, help="Change brand / item, quantity or price"): st.session_state["_edl"] = None if st.session_state.get("_edl") == i else i; st.rerun()
@@ -653,7 +655,8 @@ def screen_dispatch():
                         else:
                             nq = st.number_input("Quantity (%s)" % fin.loc[pick_ix, "unit"], min_value=0.0, value=float(c[1]), step=1.0, format="%g", key="ed_q_%d_%d" % (i, len(cart)))
                         _m2 = npk if npk > 0 else 1.0
-                        np2 = st.number_input("₹ per %s" % ("bag" if npk > 0 else str(fin.loc[pick_ix, "unit"]).rstrip("s")), min_value=0.0, value=float(round((cprice(c) or 0.0) * _m2, 2)), step=10.0, format="%g", key="ed_p_%d_%d_%s" % (i, len(cart), nid))
+                        if CAN_MANAGE: np2 = st.number_input("₹ per %s" % ("bag" if npk > 0 else str(fin.loc[pick_ix, "unit"]).rstrip("s")), min_value=0.0, value=float(round((cprice(c) or 0.0) * _m2, 2)), step=10.0, format="%g", key="ed_p_%d_%d_%s" % (i, len(cart), nid))
+                        else: np2 = (cprice(c) or 0.0) * _m2
                         s1, s2 = st.columns(2)
                         if s1.button("Apply change", type="primary", key="ed_ok_%d" % i):
                             if nq <= 0: st.error("Quantity must be more than zero.")
@@ -662,7 +665,7 @@ def screen_dispatch():
                                 st.session_state["_edl"] = None; dispatch_draft_save(cart); act("dispatch_line_edit", "%s -> %s" % (c[0], nid)); st.rerun()
                         if s2.button("Cancel", key="ed_no_%d" % i): st.session_state["_edl"] = None; st.rerun()
         _tot = sum(c[1] * (cprice(c) or 0.0) for c in cart)
-        if _tot > 0: st.write("**Value of this dispatch: %s**%s" % (L.money(_tot), "" if all(cprice(c) for c in cart) else "  (some lines have no price)"))
+        if _tot > 0 and CAN_MANAGE: st.write("**Value of this dispatch: %s**%s" % (L.money(_tot), "" if all(cprice(c) for c in cart) else "  (some lines have no price)"))
         setlist = False
         neg = st.checkbox("Allow sending more than stock (admin only)", value=False) if IS_ADMIN else False
         tno = trip_no_pick(veh, str(ddate), "d_tno")
@@ -898,6 +901,25 @@ def screen_summary():
             st.download_button("Download all (CSV)", im.to_csv(index=False).encode(), "item-movement.csv", "text/csv", key="im_dl")
 
 
+def transport_pdf_rows(dr):
+    """Rows for the transporter statement PDF: by transporter, then by vehicle, a subtotal after each vehicle and each transporter, then the grand total."""
+    rows = []; gt = 0.0; gp = 0.0
+    for tr in sorted({x["transporter"] or "(not allotted)" for x in dr}):
+        tl = [x for x in dr if (x["transporter"] or "(not allotted)") == tr]; ts = 0.0; tpd = 0.0
+        rows.append(("", tr.upper(), "", "", ""))
+        for v in sorted({x["vehicle"] for x in tl}):
+            vl = sorted([x for x in tl if x["vehicle"] == v], key=lambda r: (r["date"], r["trip"])); vs = 0.0
+            for x in vl:
+                am = x["amount"] or 0.0; vs += am
+                rows.append((x["date"][8:] + "/" + x["date"][5:7], v + (" (trip %s)" % x["trip"] if x["trip"] != "1" else ""), x["party"], "-" if x["amount"] is None else L.money(am), "paid" if x["paid"] else ("" if x["amount"] is None else "due")))
+                tpd += am if x["paid"] else 0.0
+            rows.append(("", v + " total (%d trip%s)" % (len(vl), "" if len(vl) == 1 else "s"), "", L.money(vs), ""))
+            ts += vs
+        rows.append(("", tr + " TOTAL", "", L.money(ts), "paid %s · due %s" % (L.money(tpd), L.money(ts - tpd)))); gt += ts; gp += tpd
+    if len({x["transporter"] or "(not allotted)" for x in dr}) > 1: rows.append(("", "ALL TRANSPORTERS", "", L.money(gt), "due %s" % L.money(gt - gp)))
+    return rows
+
+
 def screen_transport():
     st.subheader("Transport")
     names = L.transporter_names(S)
@@ -923,6 +945,8 @@ def screen_transport():
             rows.append(("", "", "TOTAL", L.money(tot)))
             share_table("Transport list, %s" % (who if who != "All" else "all transporters"), ["Date", "Vehicle", "Went to", "Amount"], rows, num={3}, bold=set(), sub="%s to %s" % (d1.strftime("%d %b"), d2.strftime("%d %b %Y")), w0="13%")
             st.caption("One page, so you can take a screenshot and share it. A dash means the cost is not decided yet. A tick means it is paid.")
+            table_pdf_button("Transporter statement", "%s · %s to %s" % (who if who != "All" else "all transporters", d1.strftime("%d %b"), d2.strftime("%d %b %Y")), ["Date", "Vehicle", "Went to", "Amount", "Status"], transport_pdf_rows(dr), {3}, "tl_pdf",
+                             [14 * 2.83, 38 * 2.83, 82 * 2.83, 24 * 2.83, 24 * 2.83])
             csv = pd.DataFrame([dict(Date=x["date"], Vehicle=x["vehicle"], Trip=x["trip"], Place=x["party"], Transporter=x["transporter"], Amount="" if x["amount"] is None else x["amount"]) for x in dr])
             st.download_button("Download (CSV)", csv.to_csv(index=False).encode(), "transport.csv", "text/csv", key="tl_dl")
     with t2:
@@ -992,6 +1016,8 @@ def screen_transport():
                 rows = [(x["date"][8:] + "/" + x["date"][5:7], x["vehicle"], x["party"], "-" if x["amount"] is None else L.money(x["amount"]), "paid" if x["paid"] else ("" if x["amount"] is None else "due")) for x in gl]
                 rows.append(("", "", "TOTAL (%d trips)" % len(gl), L.money(tot), "paid %s · due %s" % (L.money(pdv), L.money(tot - pdv))))
                 share_table("%s · %s" % (grp, d1.strftime("%B %Y")), ["Date", "Vehicle", "Went to", "Amount", "Status"], rows, num={3}, sub=("%d cost(s) not decided" % und) if und else "", w0="12%")
+                table_pdf_button("Transporter statement", "%s · %s" % (grp, d1.strftime("%B %Y")), ["Date", "Vehicle", "Went to", "Amount", "Status"], transport_pdf_rows(gl), {3}, "stp_" + grp,
+                                 [14 * 2.83, 38 * 2.83, 82 * 2.83, 24 * 2.83, 24 * 2.83])
                 st.write("")
     with t3:
         st.caption("Which transporter owns which vehicle. Once set, the Dispatch screen picks the transporter by itself when you type that vehicle number.")
@@ -1119,6 +1145,27 @@ def screen_customers():
         with st.expander("Every dispatch (%d lines)" % len(h)):
             df_share("Every dispatch, " + c, h.drop(columns=["Customer"]))
         st.download_button("Download (CSV)", h.to_csv(index=False).encode(), "customer-%s.csv" % "".join(ch for ch in c if ch.isalnum())[:20], "text/csv", key="cs_dl")
+    if CAN_MANAGE:
+        with st.expander("🧾 Customer ledger (statement with prices), PDF"):
+            st.caption("Everything sent to exactly this customer name, with the price typed at dispatch. Lines with no price show a dash and are not added up.")
+            td = date.today(); lp = st.radio("Period", ["This month", "Last month", "Last 3 months", "All time", "Pick dates"], horizontal=True, key="lg_per")
+            if lp == "This month": l1, l2 = td.replace(day=1), td
+            elif lp == "Last month": l2 = td.replace(day=1) - timedelta(days=1); l1 = l2.replace(day=1)
+            elif lp == "Last 3 months": l1, l2 = td - timedelta(days=90), td
+            elif lp == "All time": l1, l2 = date(2020, 1, 1), td
+            else:
+                a_, b_ = st.columns(2); l1 = a_.date_input("From", value=td - timedelta(days=30), key="lg_d1"); l2 = b_.date_input("To", value=td, key="lg_d2")
+            lines = L.customer_ledger(S.rows("Items"), S.rows("Moves"), c, str(l1), str(l2))
+            if not lines: st.info("Nothing was sent to %s in these dates." % c)
+            else:
+                lrows, ltot, lun = L.customer_ledger_rows(lines)
+                k1, k2, k3 = st.columns(3); k1.metric("Lines", len(lines)); k2.metric("Total (priced lines)", L.money(ltot)); k3.metric("Lines with no price", lun)
+                try:
+                    import slip as _slip
+                    pdf = _slip.make_table_pdf("Customer statement", "%s · %s to %s" % (c, l1.strftime("%d %b %Y"), l2.strftime("%d %b %Y")), ["Date", "Vehicle", "Item", "Qty", "Rate", "Amount"], lrows, num={3, 4, 5},
+                                               widths=[14 * 2.83, 28 * 2.83, 72 * 2.83, 28 * 2.83, 20 * 2.83, 20 * 2.83], who=ME)
+                    st.download_button("Download ledger (PDF)", pdf, "ledger-%s-%s.pdf" % ("".join(ch for ch in c if ch.isalnum())[:20], td.strftime("%d%b")), "application/pdf", key="lg_pdf")
+                except Exception as e: st.caption("PDF not available (%s)" % str(e)[:80])
 
 
 def screen_returns():
@@ -1292,6 +1339,12 @@ def screen_reports():
         if IS_ADMIN: cc.update({"price": st.column_config.NumberColumn("Price", format="₹%g"), "value": "Value"}); v = v.assign(value=v["value"].map(L.money))
         df_share("Stock, " + cat if cat != cats[0] else "Stock", v[cols].rename(columns={"category": "Category", "brand": "Brand", "name": "Item", "unit": "Unit", "good": "In stock", "hold": "On hold", "price": "List price", "avg_m": "Avg sold this month", "value": "Value"}))
         st.download_button("Download stock sheet (CSV)", v[cols].to_csv(index=False), "stock.csv", "text/csv")
+        fv = v[v["good"] != 0].sort_values(["category", "brand", "name"])
+        if len(fv):
+            frows = [("%s | %s" % (r["brand"], r["name"]) if str(r["brand"]).strip().lower() != "evergreen" else r["name"], r["unit"], L.fmt(r["good"]), "", "") for _, r in fv.iterrows()]
+            table_pdf_button("Factory stock count", "%s · %s · write your count in the blank column, then sign" % (date.today().strftime("%d %b %Y"), cat if cat != cats[0] else "all items"), ["Item", "Unit", "App stock", "Factory count", "Difference"], frows, {2},
+                             "rs_fcount", [88 * 2.83, 18 * 2.83, 24 * 2.83, 26 * 2.83, 26 * 2.83])
+            st.caption("Print this for the factory. They write what is physically there, and you compare it with the App stock column.")
 
     with t_made:
         live = base[(base["date"] >= str(d1)) & (base["date"] <= str(d2))]
