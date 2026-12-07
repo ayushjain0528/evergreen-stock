@@ -5,7 +5,7 @@ import pandas as pd
 from store import SCHEMA, new_id, stamp, today, hash_pin, check_hash, token_hash, new_token, now
 from datetime import timedelta, date as _date
 
-LOGIC_VERSION = "2026-12-07-c"
+LOGIC_VERSION = "2026-12-07-d"
 BUCKETS = ["good", "hold", "bgrade", "recycle", "scrap"]
 BUCKET_NAME = {"good": "Good stock", "hold": "On hold (returns)", "bgrade": "B-grade", "recycle": "To recycle", "scrap": "Scrap"}
 ROLES = ["admin", "supervisor", "operator", "loader", "sales"]
@@ -913,6 +913,29 @@ def bills_open(store):
     return sorted(out, key=lambda d: (d.get("date", ""), d["id"]))
 
 def bill_clear(store, bid): draft_put(store, "billed", bid, None)
+
+def bill_check(bills, cart):
+    """Safety check before a dispatch is saved: compare what the loaded bills say with what is on the vehicle.
+    bills = the loaded bills; cart = [(item_id, qty, name, unit, party, price)]. Returns a list of plain sentences (empty = all agrees).
+    Same item with another quantity, a billed line that is not loaded, and a loaded line that is not on the bill are all reported.
+    A different item (for example another brand) with the same quantity is taken as a deliberate swap."""
+    out = []
+    for b in bills:
+        p = b["party"]; cl = [c for c in cart if c[4] == p]; used = set(); left = []
+        for l in b["lines"]:
+            iid, q, nm = l[0], float(l[1]), l[2]
+            m = [k for k, c in enumerate(cl) if k not in used and c[0] == iid]
+            if m:
+                used.add(m[0])
+                if abs(cl[m[0]][1] - q) > 1e-9: out.append("%s: %s. Billed %s, loading %s." % (p, nm, fmt(q), fmt(cl[m[0]][1])))
+            else: left.append((q, nm))
+        for q, nm in left:
+            m = [k for k, c in enumerate(cl) if k not in used and abs(c[1] - q) < 1e-9]
+            if m: used.add(m[0])
+            else: out.append("%s: %s. Billed %s, not loaded." % (p, nm, fmt(q)))
+        for k, c in enumerate(cl):
+            if k not in used: out.append("%s: %s. Loading %s, not on the bill." % (p, c[2], fmt(c[1])))
+    return out
 
 
 # ---------- transport: who carried what, where, and what it cost ----------

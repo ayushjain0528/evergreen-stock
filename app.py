@@ -12,7 +12,7 @@ import importlib
 import logic as L
 import wa
 import store as _store
-RELEASE = "2026-12-07-c"        # change on every release; it makes the app reload its own parts after an update
+RELEASE = "2026-12-07-d"        # change on every release; it makes the app reload its own parts after an update
 if getattr(L, "LOGIC_VERSION", None) != RELEASE or "Fleet" not in _store.SCHEMA:
     importlib.reload(_store); importlib.reload(L)
 from store import Store, LocalBackend, SheetsBackend, today, new_id, SCHEMA
@@ -684,7 +684,16 @@ def screen_dispatch():
                 act("bill_saved", ", ".join(g for g in groups if g)[:120])
                 st.session_state["cart"] = []; st.session_state["_bill_ids"] = []; st.session_state["_dd_back"] = False; dispatch_draft_save([]); st.toast("Saved as billed. Find it under Billed, waiting to load.", icon="✅"); st.rerun()
             except L.Problem as e: st.error(str(e))
-        if st.button("✅ Save dispatch", type="primary", key="d_save"):
+        _chk = []
+        if st.session_state.get("_bill_ids"):
+            try:
+                _ld = set(st.session_state["_bill_ids"]); _chk = L.bill_check([b for b in L.bills_open(S) if b["id"] in _ld], cart)
+            except Exception: _chk = []
+        _chk_ok = True
+        if _chk:
+            st.warning("**The vehicle does not match the bill:**\n\n" + "\n\n".join("• " + x for x in _chk))
+            _chk_ok = st.checkbox("I have checked these, they are correct. Save anyway.", key="d_chk_ok_%d" % (abs(hash(tuple(_chk))) % 100000))
+        if st.button("✅ Save dispatch", type="primary", key="d_save", disabled=not _chk_ok):
             trip = nonce("disp")
             drops = [(gp, [(c[0], c[1]) for c in cart if c[4] == gp]) for gp in groups]
             pv = {}
