@@ -12,7 +12,7 @@ import importlib
 import logic as L
 import wa
 import store as _store
-RELEASE = "2026-12-07-d"        # change on every release; it makes the app reload its own parts after an update
+RELEASE = "2026-12-07-e"        # change on every release; it makes the app reload its own parts after an update
 if getattr(L, "LOGIC_VERSION", None) != RELEASE or "Fleet" not in _store.SCHEMA:
     importlib.reload(_store); importlib.reload(L)
 from store import Store, LocalBackend, SheetsBackend, today, new_id, SCHEMA
@@ -1810,100 +1810,7 @@ def screen_prices():
 
 
 
-def screen_tallymap():
-    st.subheader("Tally matching")
-    st.caption("Tick the rows that are right (change the stock app name first if the guess is wrong), then press Save once. Saved matches are remembered. Only bills of parties with a GSTIN are read.")
-    items = L.items_df(S.rows("Items"), False); fin = items[items["kind"] == "finished"]
-    rows = L.tally_map_rows(S)
-    if not rows:
-        try:
-            import json as _json, os as _os
-            seed = _json.load(open(_os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "tally_seed.json"), encoding="utf-8"))
-            n = L.tally_seed(S, seed, items, L.all_parties(S)); act("tally_seed", "%d names" % n); st.rerun()
-        except Exception as e:
-            st.error("Could not load the Tally name list. (%s)" % str(e)[:120]); return
-    lab = {r["id"]: "%s | %s  [%s]" % (str(r["brand"]).strip(), r["name"], r["unit"]) for _, r in fin.iterrows()}
-    rev = {v: k for k, v in lab.items()}
-    stat_name = {"check": "To check (guess)", "pick": "Choose item", "skip": "Skipped", "ok": "Confirmed", "new": "Choose customer"}
-    SKIP = "(skip: not in the stock app)"; NEWC = "(new customer: same name as Tally)"
-    def table(kind, key, filters, opts, to_label, from_label):
-        rr = sorted([r for r in rows if r["kind"] == kind], key=lambda r: -L.f(r.get("count")))
-        cnt = {k: sum(1 for r in rr if r["status"] == k) for k in stat_name}
-        st.write("**%d** from Tally: %d confirmed, %d to check, %d to choose%s." % (len(rr), cnt["ok"], cnt["check"], cnt["pick"] + cnt["new"], (", %d skipped" % cnt["skip"]) if kind == "item" else ""))
-        flt = st.radio("Show", list(filters), horizontal=True, key=key + "_f")
-        show = [r for r in rr if r["status"] in filters[flt]]
-        if not show: st.info("Nothing here."); return
-        pre = st.checkbox("Pre-tick every row that has a guess", value=False, key=key + "_pre")
-        df = pd.DataFrame([{"Confirm": bool(pre and to_label(r)), "Tally name": r["tally_name"], "Stock app": to_label(r), "Bills": int(L.f(r.get("count"))), "Status": stat_name.get(r["status"], r["status"])} for r in show])
-        ed = st.data_editor(df, hide_index=True, use_container_width=True, height=min(45 + 36 * len(df), 1500), key="%s_ed_%s_%d_%s" % (key, flt, len(show), pre),
-                            disabled=["Tally name", "Bills", "Status"],
-                            column_config={"Confirm": st.column_config.CheckboxColumn("✔", help="Tick to save this row", width="small"),
-                                           "Tally name": st.column_config.TextColumn("Tally name", width="medium"),
-                                           "Stock app": st.column_config.SelectboxColumn("Stock app (choose)", options=opts, width="large"),
-                                           "Bills": st.column_config.NumberColumn("Bills", width="small")})
-        n = int(ed["Confirm"].sum())
-        if st.button("✅ Save the %d ticked" % n, type="primary", key=key + "_save", disabled=n == 0):
-            ch = []; bad = 0
-            for i, e in ed.iterrows():
-                if not e["Confirm"]: continue
-                r0 = show[i]; v = e["Stock app"]
-                if not v: bad += 1; continue
-                val, status = from_label(v)
-                ch.append((r0["_r"], kind, r0["tally_name"], val, status, r0.get("count", ""), r0.get("note", "")))
-            if bad: st.error("%d ticked row(s) have no stock app name chosen. Choose one for them, or untick." % bad)
-            elif ch:
-                try: L.tally_map_set_many(S, ch, ME); act("tally_match", "%s: %d rows" % (kind, len(ch))); st.toast("Saved %d" % len(ch), icon="✅"); st.rerun()
-                except Exception as ex: st.error("Could not save. (%s)" % str(ex)[:140])
-    def reverse_table(kind, key, app_names, app_label):
-        """Stock app names that no Tally name points to yet: pick the Tally name for each."""
-        rr = [r for r in rows if r["kind"] == kind]
-        okv = {str(r["app_value"]).strip().lower() for r in rr if r["status"] == "ok" and str(r["app_value"]).strip()}
-        un = [a for a in app_names if a[0].strip().lower() not in okv]
-        q = st.text_input("Search the stock app name", key=key + "_q", placeholder="type part of a name").strip().lower()
-        if q: un = [a for a in un if q in a[1].lower()]
-        allt = st.checkbox("Also offer Tally names that are already confirmed (this will replace their match)", value=False, key=key + "_all")
-        cand = [r for r in rr if allt or r["status"] != "ok"]
-        tl = {}
-        for r in sorted(cand, key=lambda r: r["tally_name"].lower()):
-            tl[r["tally_name"] + ("   [now: %s]" % (r["app_value"] or "new") if r["status"] == "ok" else "")] = r
-        st.write("**%d** stock app names have no Tally name yet. **%d** Tally names are still open." % (len(un), sum(1 for r in rr if r["status"] != "ok")))
-        if not un: st.info("Nothing here."); return
-        df = pd.DataFrame([{"Confirm": False, "Stock app": a[1], "Tally name (choose)": None} for a in un])
-        ed = st.data_editor(df, hide_index=True, use_container_width=True, height=min(45 + 36 * len(df), 1200), key="%s_ed_%d_%s_%s" % (key, len(un), q, allt),
-                            disabled=["Stock app"],
-                            column_config={"Confirm": st.column_config.CheckboxColumn("✔", width="small"),
-                                           "Stock app": st.column_config.TextColumn("Stock app name", width="large"),
-                                           "Tally name (choose)": st.column_config.SelectboxColumn("Tally name (choose)", options=list(tl), width="large")})
-        n = int(ed["Confirm"].sum())
-        if st.button("✅ Save the %d ticked" % n, type="primary", key=key + "_save", disabled=n == 0):
-            ch = []; bad = 0; used = set()
-            for i, e in ed.iterrows():
-                if not e["Confirm"]: continue
-                v = e["Tally name (choose)"]
-                if not v or v in used: bad += 1; continue
-                used.add(v); r0 = tl[v]
-                ch.append((r0["_r"], kind, r0["tally_name"], un[i][0], "ok", r0.get("count", ""), r0.get("note", "")))
-            if bad: st.error("%d ticked row(s) have no Tally name chosen, or the same Tally name is chosen twice. Fix or untick." % bad)
-            elif ch:
-                try: L.tally_map_set_many(S, ch, ME); act("tally_match", "%s reverse: %d rows" % (kind, len(ch))); st.toast("Saved %d" % len(ch), icon="✅"); st.rerun()
-                except Exception as ex: st.error("Could not save. (%s)" % str(ex)[:140])
-    t_party, t_item, t_rparty, t_ritem = st.tabs(["Customers", "Items", "Stock app customers not matched", "Stock app items not matched"])
-    with t_rparty:
-        reverse_table("party", "trp", [(p, p) for p in L.all_parties(S)], None)
-    with t_ritem:
-        reverse_table("item", "tri", [(r["id"], lab[r["id"]]) for _, r in fin.iterrows() if str(r.get("active", "1")) in ("1", "True", "true", "1.0") or r.get("active") is True], None)
-    with t_party:
-        apps = L.all_parties(S); popts = [NEWC] + apps
-        table("party", "tmp", {"Needs attention": ("check", "new"), "Confirmed": ("ok",), "All": tuple(stat_name)}, popts,
-              lambda r: r["app_value"] if r["app_value"] else (NEWC if r["status"] == "ok" else None),
-              lambda v: ("" if v == NEWC else v, "ok"))
-    with t_item:
-        iopts = [SKIP] + sorted(lab.values(), key=str.lower)
-        table("item", "tmi", {"Needs attention": ("check", "pick"), "Confirmed": ("ok",), "Skipped": ("skip",), "All": tuple(stat_name)}, iopts,
-              lambda r: SKIP if r["status"] == "skip" else lab.get(r["app_value"], None),
-              lambda v: ("", "skip") if v == SKIP else (rev[v], "ok"))
-
-SCREENS = {"Tally matching": screen_tallymap, "Prices": screen_prices, "Day book": screen_daybook, "Sprinkler loads": screen_sprinkler, "Summary": screen_summary, "Transport": screen_transport, "Customers": screen_customers, "Stock": screen_stock, "Inward": screen_inward, "Add Stock": screen_addstock, "Production": screen_production, "Dispatch": screen_dispatch, "WhatsApp": screen_wa, "Orders": screen_orders, "Returns": screen_returns,
+SCREENS = {"Prices": screen_prices, "Day book": screen_daybook, "Sprinkler loads": screen_sprinkler, "Summary": screen_summary, "Transport": screen_transport, "Customers": screen_customers, "Stock": screen_stock, "Inward": screen_inward, "Add Stock": screen_addstock, "Production": screen_production, "Dispatch": screen_dispatch, "WhatsApp": screen_wa, "Orders": screen_orders, "Returns": screen_returns,
            "Raw & Waste": screen_raw, "Count": screen_count, "Reports": screen_reports, "Fix entries": screen_fix, "Admin": screen_admin}
 
 st.markdown('<div class="eg-hero"><div><div class="t">🌿 Evergreen Stock%s</div><div class="s">Evergreen Irrigation · %s</div></div><div class="pill">%s</div></div>' % ("" if LIVE else " · TRIAL", date.today().strftime("%a, %d %b %Y"), html.escape(str(ME))), unsafe_allow_html=True)
@@ -1912,7 +1819,7 @@ with st.sidebar:
     if st.button("Sign out"):
         act("logout"); L.end_session(S, st.session_state.get("tok")); set_cookie(None); st.session_state.clear(); st.query_params.clear(); st.rerun()
 GROUPS = [("Stock", ["Stock", "Count", "Add Stock"]), ("Make", ["Production", "Raw & Waste", "Inward"]), ("Sell", ["Dispatch", "Orders", "Customers", "Returns", "WhatsApp"]),
-          ("Transport", ["Transport", "Sprinkler loads"]), ("Books", ["Day book", "Prices", "Summary", "Reports"]), ("Admin", ["Fix entries", "Tally matching", "Admin"])]
+          ("Transport", ["Transport", "Sprinkler loads"]), ("Books", ["Day book", "Prices", "Summary", "Reports"]), ("Admin", ["Fix entries", "Admin"])]
 nav = L.NAV[ROLE]
 grp_ok = [(g, [p for p in ps if p in nav]) for g, ps in GROUPS]; grp_ok = [(g, ps) for g, ps in grp_ok if ps]
 GROUP_OF = {p: g for g, ps in grp_ok for p in ps}
