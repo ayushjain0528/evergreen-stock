@@ -12,7 +12,7 @@ import importlib
 import logic as L
 import wa
 import store as _store
-RELEASE = "2026-12-07-b"        # change on every release; it makes the app reload its own parts after an update
+RELEASE = "2026-12-07-c"        # change on every release; it makes the app reload its own parts after an update
 if getattr(L, "LOGIC_VERSION", None) != RELEASE or "Fleet" not in _store.SCHEMA:
     importlib.reload(_store); importlib.reload(L)
 from store import Store, LocalBackend, SheetsBackend, today, new_id, SCHEMA
@@ -1845,7 +1845,44 @@ def screen_tallymap():
             elif ch:
                 try: L.tally_map_set_many(S, ch, ME); act("tally_match", "%s: %d rows" % (kind, len(ch))); st.toast("Saved %d" % len(ch), icon="✅"); st.rerun()
                 except Exception as ex: st.error("Could not save. (%s)" % str(ex)[:140])
-    t_party, t_item = st.tabs(["Customers", "Items"])
+    def reverse_table(kind, key, app_names, app_label):
+        """Stock app names that no Tally name points to yet: pick the Tally name for each."""
+        rr = [r for r in rows if r["kind"] == kind]
+        okv = {str(r["app_value"]).strip().lower() for r in rr if r["status"] == "ok" and str(r["app_value"]).strip()}
+        un = [a for a in app_names if a[0].strip().lower() not in okv]
+        q = st.text_input("Search the stock app name", key=key + "_q", placeholder="type part of a name").strip().lower()
+        if q: un = [a for a in un if q in a[1].lower()]
+        allt = st.checkbox("Also offer Tally names that are already confirmed (this will replace their match)", value=False, key=key + "_all")
+        cand = [r for r in rr if allt or r["status"] != "ok"]
+        tl = {}
+        for r in sorted(cand, key=lambda r: r["tally_name"].lower()):
+            tl[r["tally_name"] + ("   [now: %s]" % (r["app_value"] or "new") if r["status"] == "ok" else "")] = r
+        st.write("**%d** stock app names have no Tally name yet. **%d** Tally names are still open." % (len(un), sum(1 for r in rr if r["status"] != "ok")))
+        if not un: st.info("Nothing here."); return
+        df = pd.DataFrame([{"Confirm": False, "Stock app": a[1], "Tally name (choose)": None} for a in un])
+        ed = st.data_editor(df, hide_index=True, use_container_width=True, height=min(45 + 36 * len(df), 1200), key="%s_ed_%d_%s_%s" % (key, len(un), q, allt),
+                            disabled=["Stock app"],
+                            column_config={"Confirm": st.column_config.CheckboxColumn("✔", width="small"),
+                                           "Stock app": st.column_config.TextColumn("Stock app name", width="large"),
+                                           "Tally name (choose)": st.column_config.SelectboxColumn("Tally name (choose)", options=list(tl), width="large")})
+        n = int(ed["Confirm"].sum())
+        if st.button("✅ Save the %d ticked" % n, type="primary", key=key + "_save", disabled=n == 0):
+            ch = []; bad = 0; used = set()
+            for i, e in ed.iterrows():
+                if not e["Confirm"]: continue
+                v = e["Tally name (choose)"]
+                if not v or v in used: bad += 1; continue
+                used.add(v); r0 = tl[v]
+                ch.append((r0["_r"], kind, r0["tally_name"], un[i][0], "ok", r0.get("count", ""), r0.get("note", "")))
+            if bad: st.error("%d ticked row(s) have no Tally name chosen, or the same Tally name is chosen twice. Fix or untick." % bad)
+            elif ch:
+                try: L.tally_map_set_many(S, ch, ME); act("tally_match", "%s reverse: %d rows" % (kind, len(ch))); st.toast("Saved %d" % len(ch), icon="✅"); st.rerun()
+                except Exception as ex: st.error("Could not save. (%s)" % str(ex)[:140])
+    t_party, t_item, t_rparty, t_ritem = st.tabs(["Customers", "Items", "Stock app customers not matched", "Stock app items not matched"])
+    with t_rparty:
+        reverse_table("party", "trp", [(p, p) for p in L.all_parties(S)], None)
+    with t_ritem:
+        reverse_table("item", "tri", [(r["id"], lab[r["id"]]) for _, r in fin.iterrows() if str(r.get("active", "1")) in ("1", "True", "true", "1.0") or r.get("active") is True], None)
     with t_party:
         apps = L.all_parties(S); popts = [NEWC] + apps
         table("party", "tmp", {"Needs attention": ("check", "new"), "Confirmed": ("ok",), "All": tuple(stat_name)}, popts,
