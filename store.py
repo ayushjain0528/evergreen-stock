@@ -67,6 +67,8 @@ class LocalBackend:
     def prune_tabs(self, prefix, keep):
         names = sorted(f for f in os.listdir(self.path) if f.startswith(prefix.replace(" ", "_")))
         for f in names[:len(names) - keep]: os.remove(os.path.join(self.path, f))
+    def update_rows(self, t, items):
+        for r, row in items: self.update_row(t, r, row)
     def update_row(self, t, r, row):
         cols = SCHEMA[t]
         with self.lock:
@@ -166,6 +168,12 @@ class SheetsBackend:
                 {"repeatCell": {"range": {"sheetId": sid, "startRowIndex": 0, "endRowIndex": header_rows}, "cell": {"userEnteredFormat": {"textFormat": {"bold": True}, "backgroundColor": {"red": 0.85, "green": 0.93, "blue": 0.85}}}, "fields": "userEnteredFormat(textFormat,backgroundColor)"}}]})
         except Exception:
             pass   # looks only
+    def update_rows(self, t, items):
+        """Many rows in one request (items = [(sheet row, row dict)])."""
+        for i in range(0, len(items), 200):
+            part = items[i:i + 200]
+            data = [{"range": "%s!A%d" % (t, r), "values": [[row.get(c, "") for c in SCHEMA[t]]]} for r, row in part]
+            self._call("POST", "%s/%s/values:batchUpdate" % (self.API, self.sid), json={"valueInputOption": "RAW", "data": data})
     def update_row(self, t, r, row):
         self._call("PUT", "%s/%s/values/%s!A%d?valueInputOption=RAW" % (self.API, self.sid, t, r), json={"values": [[row.get(c, "") for c in SCHEMA[t]]]})
 
@@ -199,6 +207,10 @@ class Store:
     def append(self, t, rows):
         with self.lock:
             self.b.append(t, rows); self.snap = None
+        self._dirty(t)
+    def update_many(self, t, items):
+        with self.lock:
+            self.b.update_rows(t, [(r, {k: v for k, v in row.items() if k != "_r"}) for r, row in items]); self.snap = None
         self._dirty(t)
     def update(self, t, r, row):
         with self.lock:

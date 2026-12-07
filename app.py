@@ -12,7 +12,7 @@ import importlib
 import logic as L
 import wa
 import store as _store
-RELEASE = "2026-12-07-a"        # change on every release; it makes the app reload its own parts after an update
+RELEASE = "2026-12-07-b"        # change on every release; it makes the app reload its own parts after an update
 if getattr(L, "LOGIC_VERSION", None) != RELEASE or "Fleet" not in _store.SCHEMA:
     importlib.reload(_store); importlib.reload(L)
 from store import Store, LocalBackend, SheetsBackend, today, new_id, SCHEMA
@@ -1803,7 +1803,7 @@ def screen_prices():
 
 def screen_tallymap():
     st.subheader("Tally matching")
-    st.caption("Tally names are matched here to the stock app's items and customers. Check each guess once; after that it is remembered. Only bills of parties with a GSTIN are read.")
+    st.caption("Tick the rows that are right (change the stock app name first if the guess is wrong), then press Save once. Saved matches are remembered. Only bills of parties with a GSTIN are read.")
     items = L.items_df(S.rows("Items"), False); fin = items[items["kind"] == "finished"]
     rows = L.tally_map_rows(S)
     if not rows:
@@ -1814,56 +1814,48 @@ def screen_tallymap():
         except Exception as e:
             st.error("Could not load the Tally name list. (%s)" % str(e)[:120]); return
     lab = {r["id"]: "%s | %s  [%s]" % (str(r["brand"]).strip(), r["name"], r["unit"]) for _, r in fin.iterrows()}
-    ids = sorted(lab, key=lambda i: lab[i].lower())
-    t_item, t_party = st.tabs(["Items", "Customers"])
-    stat_name = {"check": "To check (guess)", "pick": "Choose item", "skip": "Skipped (not in stock app)", "ok": "Confirmed", "new": "Choose customer"}
-    with t_item:
-        rr = [r for r in rows if r["kind"] == "item"]
-        c = {k: sum(1 for r in rr if r["status"] == k) for k in stat_name}
-        st.write("**%d** Tally items: %d confirmed, %d to check, %d to choose, %d skipped." % (len(rr), c["ok"], c["check"], c["pick"], c["skip"]))
-        flt = st.radio("Show", ["Needs attention", "Confirmed", "Skipped", "All"], horizontal=True, key="tm_f")
-        pick = {"Needs attention": ("check", "pick"), "Confirmed": ("ok",), "Skipped": ("skip",), "All": tuple(stat_name)}[flt]
-        show = sorted([r for r in rr if r["status"] in pick], key=lambda r: -L.f(r.get("count")))
-        df = pd.DataFrame([{"Tally item": r["tally_name"], "Stock app item": lab.get(r["app_value"], "") if r["status"] != "skip" else "(skipped)", "Status": stat_name.get(r["status"], r["status"]), "Bills": int(L.f(r.get("count")))} for r in show])
-        if len(df): df_share("Tally items", df)
-        else: st.info("Nothing here.")
-        if show:
-            names = [r["tally_name"] for r in show]
-            sel = st.selectbox("Change or confirm a Tally item", names, key="tm_sel")
-            r0 = next(r for r in show if r["tally_name"] == sel)
-            opts = ["(skip: not in the stock app)"] + ids
-            cur = r0["app_value"] if r0["app_value"] in lab and r0["status"] != "skip" else None
-            ix = (opts.index(cur) if cur in opts else None) if r0["status"] != "skip" else 0
-            ch = st.selectbox("Matches this stock app item", opts, index=ix, format_func=lambda i: i if i.startswith("(") else lab[i], placeholder="Choose the item", key="tm_pick_" + sel)
-            if st.button("✅ Save this match", type="primary", key="tm_save"):
-                if ch is None: st.error("Choose an item, or skip.")
-                else:
-                    try:
-                        L.tally_map_set(S, r0["_r"], "item", r0["tally_name"], "" if ch.startswith("(") else ch, "skip" if ch.startswith("(") else "ok", ME)
-                        act("tally_match", "%s -> %s" % (r0["tally_name"][:60], ch)); st.toast("Saved", icon="✅"); st.rerun()
-                    except Exception as e: st.error("Could not save. (%s)" % str(e)[:120])
+    rev = {v: k for k, v in lab.items()}
+    stat_name = {"check": "To check (guess)", "pick": "Choose item", "skip": "Skipped", "ok": "Confirmed", "new": "Choose customer"}
+    SKIP = "(skip: not in the stock app)"; NEWC = "(new customer: same name as Tally)"
+    def table(kind, key, filters, opts, to_label, from_label):
+        rr = sorted([r for r in rows if r["kind"] == kind], key=lambda r: -L.f(r.get("count")))
+        cnt = {k: sum(1 for r in rr if r["status"] == k) for k in stat_name}
+        st.write("**%d** from Tally: %d confirmed, %d to check, %d to choose%s." % (len(rr), cnt["ok"], cnt["check"], cnt["pick"] + cnt["new"], (", %d skipped" % cnt["skip"]) if kind == "item" else ""))
+        flt = st.radio("Show", list(filters), horizontal=True, key=key + "_f")
+        show = [r for r in rr if r["status"] in filters[flt]]
+        if not show: st.info("Nothing here."); return
+        pre = st.checkbox("Pre-tick every row that has a guess", value=False, key=key + "_pre")
+        df = pd.DataFrame([{"Confirm": bool(pre and to_label(r)), "Tally name": r["tally_name"], "Stock app": to_label(r), "Bills": int(L.f(r.get("count"))), "Status": stat_name.get(r["status"], r["status"])} for r in show])
+        ed = st.data_editor(df, hide_index=True, use_container_width=True, height=min(45 + 36 * len(df), 1500), key="%s_ed_%s_%d_%s" % (key, flt, len(show), pre),
+                            disabled=["Tally name", "Bills", "Status"],
+                            column_config={"Confirm": st.column_config.CheckboxColumn("✔", help="Tick to save this row", width="small"),
+                                           "Tally name": st.column_config.TextColumn("Tally name", width="medium"),
+                                           "Stock app": st.column_config.SelectboxColumn("Stock app (choose)", options=opts, width="large"),
+                                           "Bills": st.column_config.NumberColumn("Bills", width="small")})
+        n = int(ed["Confirm"].sum())
+        if st.button("✅ Save the %d ticked" % n, type="primary", key=key + "_save", disabled=n == 0):
+            ch = []; bad = 0
+            for i, e in ed.iterrows():
+                if not e["Confirm"]: continue
+                r0 = show[i]; v = e["Stock app"]
+                if not v: bad += 1; continue
+                val, status = from_label(v)
+                ch.append((r0["_r"], kind, r0["tally_name"], val, status, r0.get("count", ""), r0.get("note", "")))
+            if bad: st.error("%d ticked row(s) have no stock app name chosen. Choose one for them, or untick." % bad)
+            elif ch:
+                try: L.tally_map_set_many(S, ch, ME); act("tally_match", "%s: %d rows" % (kind, len(ch))); st.toast("Saved %d" % len(ch), icon="✅"); st.rerun()
+                except Exception as ex: st.error("Could not save. (%s)" % str(ex)[:140])
+    t_party, t_item = st.tabs(["Customers", "Items"])
     with t_party:
-        pr = [r for r in rows if r["kind"] == "party"]
-        c = {k: sum(1 for r in pr if r["status"] == k) for k in stat_name}
-        st.write("**%d** Tally customers with a GSTIN: %d confirmed, %d to check, %d to choose." % (len(pr), c["ok"], c["check"], c["new"]))
-        flt = st.radio("Show", ["Needs attention", "Confirmed", "All"], horizontal=True, key="tm_fp")
-        pick = {"Needs attention": ("check", "new"), "Confirmed": ("ok",), "All": tuple(stat_name)}[flt]
-        show = sorted([r for r in pr if r["status"] in pick], key=lambda r: -L.f(r.get("count")))
-        df = pd.DataFrame([{"Tally customer": r["tally_name"], "Stock app customer": r["app_value"] or "(new customer: same name)", "Status": stat_name.get(r["status"], r["status"]), "Bills": int(L.f(r.get("count"))), "GSTIN": str(r["note"]).replace("GSTIN ", "")} for r in show])
-        if len(df): df_share("Tally customers", df)
-        else: st.info("Nothing here.")
-        if show:
-            sel = st.selectbox("Change or confirm a Tally customer", [r["tally_name"] for r in show], key="tm_psel")
-            r0 = next(r for r in show if r["tally_name"] == sel)
-            apps = L.all_parties(S); opts = ["(new customer: use the Tally name)"] + apps
-            ix = opts.index(r0["app_value"]) if r0["app_value"] in opts else 0
-            ch = st.selectbox("Same as this stock app customer", opts, index=ix, key="tm_ppick_" + sel)
-            if st.button("✅ Save this match", type="primary", key="tm_psave"):
-                try:
-                    L.tally_map_set(S, r0["_r"], "party", r0["tally_name"], "" if ch.startswith("(") else ch, "ok", ME)
-                    act("tally_match", "%s -> %s" % (r0["tally_name"][:60], ch)); st.toast("Saved", icon="✅"); st.rerun()
-                except Exception as e: st.error("Could not save. (%s)" % str(e)[:120])
-
+        apps = L.all_parties(S); popts = [NEWC] + apps
+        table("party", "tmp", {"Needs attention": ("check", "new"), "Confirmed": ("ok",), "All": tuple(stat_name)}, popts,
+              lambda r: r["app_value"] if r["app_value"] else (NEWC if r["status"] == "ok" else None),
+              lambda v: ("" if v == NEWC else v, "ok"))
+    with t_item:
+        iopts = [SKIP] + sorted(lab.values(), key=str.lower)
+        table("item", "tmi", {"Needs attention": ("check", "pick"), "Confirmed": ("ok",), "Skipped": ("skip",), "All": tuple(stat_name)}, iopts,
+              lambda r: SKIP if r["status"] == "skip" else lab.get(r["app_value"], None),
+              lambda v: ("", "skip") if v == SKIP else (rev[v], "ok"))
 
 SCREENS = {"Tally matching": screen_tallymap, "Prices": screen_prices, "Day book": screen_daybook, "Sprinkler loads": screen_sprinkler, "Summary": screen_summary, "Transport": screen_transport, "Customers": screen_customers, "Stock": screen_stock, "Inward": screen_inward, "Add Stock": screen_addstock, "Production": screen_production, "Dispatch": screen_dispatch, "WhatsApp": screen_wa, "Orders": screen_orders, "Returns": screen_returns,
            "Raw & Waste": screen_raw, "Count": screen_count, "Reports": screen_reports, "Fix entries": screen_fix, "Admin": screen_admin}
