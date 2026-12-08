@@ -12,7 +12,7 @@ import importlib
 import logic as L
 import wa
 import store as _store
-RELEASE = "2026-12-07-f"        # change on every release; it makes the app reload its own parts after an update
+RELEASE = "2026-12-08-a"        # change on every release; it makes the app reload its own parts after an update
 if getattr(L, "LOGIC_VERSION", None) != RELEASE or "Fleet" not in _store.SCHEMA:
     importlib.reload(_store); importlib.reload(L)
 from store import Store, LocalBackend, SheetsBackend, today, new_id, SCHEMA
@@ -797,6 +797,28 @@ def screen_orders():
                 share_table("Pending orders by customer", ["Customer", "Item", "Pending", "By"], rows, num={2}, sub=date.today().strftime("%d %b %Y"))
                 table_pdf_button("Pending orders by customer", date.today().strftime("%d %b %Y"), ["Customer", "Item", "Pending", "By"], rows, {2}, "tp_cust", [45 * 2.83, 85 * 2.83, 32 * 2.83, 20 * 2.83])
             st.caption("The whole list is on one page. Take a screenshot to share it.")
+        _oo = [o for o in reversed(S.rows("Orders")) if o["status"] == "open"]
+        if _oo:
+            with st.expander("🗑 Remove pending orders (tick and remove)"):
+                st.caption("Use this for orders that are no longer needed. The order is dropped and leaves To produce and Ready to dispatch. Stock and anything already sent are not changed. It stays in the list of completed history as dropped.")
+                _nm = items.set_index("id")["name"].to_dict(); _br = items.set_index("id")["brand"].to_dict(); _un = items.set_index("id")["unit"].to_dict()
+                _q = st.text_input("Find a customer or item", key="rm_q", placeholder="type part of a name").strip().lower()
+                _rows = []
+                for o in _oo:
+                    _t = "%s | %s" % (_br.get(o["item_id"], ""), _nm.get(o["item_id"], "?"))
+                    if _q and _q not in (str(o["party"]) + " " + _t).lower(): continue
+                    _rows.append(dict(Remove=False, Customer=" ".join(str(o["party"]).split()), Item=_t, Pending="%s %s" % (L.fmt(L.f(o["qty"]) - L.f(o.get("sent"))), _un.get(o["item_id"], "")), By=str(o["due"])[5:], _id=o["id"]))
+                if not _rows: st.info("No pending order matches.")
+                else:
+                    _df = pd.DataFrame(_rows)
+                    _ed = st.data_editor(_df.drop(columns=["_id"]), hide_index=True, use_container_width=True, height=min(60 + 36 * len(_df), 700), disabled=["Customer", "Item", "Pending", "By"], key="rm_ed_%d_%s" % (len(_df), _q),
+                                         column_config={"Remove": st.column_config.CheckboxColumn("✔", width="small")})
+                    _n = int(_ed["Remove"].sum())
+                    _sure = st.checkbox("Yes, remove the %d ticked order(s). I understand they will be dropped." % _n, key="rm_ok_%d" % _n) if _n else False
+                    if st.button("🗑 Remove the %d ticked" % _n, type="primary", key="rm_go", disabled=not (_n and _sure)):
+                        for k in _ed.index[_ed["Remove"]]:
+                            L.set_order_status(S, _df.loc[k, "_id"], "cancelled"); act("order_dropped", _df.loc[k, "_id"])
+                        st.toast("Removed %d order(s)" % _n, icon="✅"); st.rerun()
     with rd:
         flow = L.order_flow(S); ready = [x for x in flow if x["ready"] > 1e-9]
         st.caption("Stock goes to the oldest order first (first come, first served). As you add production it moves orders here by itself. If another customer takes the stock, the older order moves back to To produce.")
