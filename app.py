@@ -12,7 +12,7 @@ import importlib
 import logic as L
 import wa
 import store as _store
-RELEASE = "2026-12-08-a"        # change on every release; it makes the app reload its own parts after an update
+RELEASE = "2026-12-11-a"        # change on every release; it makes the app reload its own parts after an update
 if getattr(L, "LOGIC_VERSION", None) != RELEASE or "Fleet" not in _store.SCHEMA:
     importlib.reload(_store); importlib.reload(L)
 from store import Store, LocalBackend, SheetsBackend, today, new_id, SCHEMA
@@ -1885,7 +1885,52 @@ def screen_prices():
 
 
 
-SCREENS = {"Prices": screen_prices, "Day book": screen_daybook, "Sprinkler loads": screen_sprinkler, "Summary": screen_summary, "Transport": screen_transport, "Customers": screen_customers, "Stock": screen_stock, "Inward": screen_inward, "Add Stock": screen_addstock, "Production": screen_production, "Dispatch": screen_dispatch, "WhatsApp": screen_wa, "Orders": screen_orders, "Returns": screen_returns,
+def screen_map():
+    st.subheader("Customer map")
+    td = date.today()
+    per = st.radio("Show what we sent in", ["Last 30 days", "Last 90 days", "This year", "All time"], horizontal=True, key="mp_per")
+    d1 = {"Last 30 days": td - timedelta(days=30), "Last 90 days": td - timedelta(days=90), "This year": date(td.year, 1, 1), "All time": date(2020, 1, 1)}[per]
+    pts, miss = L.map_points(S, str(d1), str(td))
+    only = st.checkbox("Only customers we sent to in this period", value=True, key="mp_only")
+    show = [p for p in pts if p["sent"]] if only else pts
+    if show:
+        import pydeck as pdk
+        df = pd.DataFrame([dict(name=p["name"], lat=p["lat"], lon=p["lon"], rolls=p["rolls"], trips=p["trips"], last=p["last"] or "-", how=p["how"], r=900 + 90 * (p["rolls"] ** 0.5) * 8) for p in show])
+        df["rolls_txt"] = df["rolls"].map(L.fmt)
+        lay = pdk.Layer("ScatterplotLayer", df, get_position="[lon, lat]", get_radius="r", get_fill_color=[22, 122, 74, 170], get_line_color=[255, 255, 255], line_width_min_pixels=1, stroked=True, pickable=True, radius_min_pixels=8, radius_max_pixels=38)
+        view = pdk.ViewState(latitude=float(df["lat"].mean()), longitude=float(df["lon"].mean()), zoom=6.2 if len(df) > 1 else 9)
+        st.pydeck_chart(pdk.Deck(layers=[lay], initial_view_state=view, map_style="light", tooltip={"html": "<b>{name}</b><br/>{rolls_txt} rolls · {trips} trips<br/>last sent {last}<br/><i>spot: {how}</i>"}), use_container_width=True)
+        st.caption("Bigger circle = more rolls sent in this period. Tap a circle to see the customer. A circle from the town in the name sits at the town centre, not the shop. Use 'Set exact spot' below to move it.")
+        k1, k2, k3 = st.columns(3); k1.metric("Customers on the map", len(show)); k2.metric("Rolls sent", L.fmt(sum(p["rolls"] for p in show))); k3.metric("Not placed yet", len(miss))
+        rows = [(p["name"], L.fmt(p["rolls"]), str(p["trips"]), (p["last"] or "-")[5:], p["how"]) for p in show]
+        share_table("Customers on the map", ["Customer", "Rolls", "Trips", "Last", "Spot"], rows, num={1, 2}, sub=per, w0="40%")
+    else:
+        st.info("Nobody to show yet. Customers are placed when their name holds a town, or when you set an exact spot below.")
+    if miss:
+        st.markdown("**Not on the map yet (%d).** The name has no town I know. Paste a Google Maps link, 'latitude, longitude', or a town name for each, then Save." % len(miss))
+    with st.expander("📍 Set exact spot for a customer", expanded=bool(miss)):
+        pool = [m["name"] for m in miss] + [p["name"] for p in pts]
+        if not pool: st.info("No customers yet.")
+        else:
+            who = st.selectbox("Customer", pool, key="mp_who", format_func=lambda n: n + ("   (not placed)" if n in [m["name"] for m in miss] else ""))
+            st.caption("In Google Maps: open the shop, press Share, Copy link, and paste it here. Or paste 'latitude, longitude', or just a town name.")
+            txt = st.text_input("Link, 'latitude, longitude' or town", key="mp_txt_" + who)
+            c1, c2 = st.columns(2)
+            if c1.button("Save spot", type="primary", key="mp_save", disabled=not txt.strip()):
+                got = L.parse_spot(txt)
+                if not got: st.error("I could not find a spot in that. For a short Maps link, open it in your browser, copy the full address from the top, and paste that. Or paste 'latitude, longitude'.")
+                else:
+                    try: L.place_set(S, ME, who, got[0], got[1], "pinned" if got[2] == "pinned" else "town", txt.strip()[:120]); act("place_set", who); st.toast("Saved", icon="📍"); st.rerun()
+                    except Exception as ex: st.error("Could not save. (%s)" % str(ex)[:140])
+            if c2.button("Forget the saved spot", key="mp_clr"):
+                try: L.place_clear(S, ME, who); st.toast("Cleared", icon="✅"); st.rerun()
+                except Exception as ex: st.error("Could not clear. (%s)" % str(ex)[:140])
+    if miss:
+        with st.expander("Customers not on the map (%d)" % len(miss)):
+            st.write("\n".join("• %s" % m["name"] for m in miss))
+
+
+SCREENS = {"Prices": screen_prices, "Day book": screen_daybook, "Sprinkler loads": screen_sprinkler, "Summary": screen_summary, "Transport": screen_transport, "Customers": screen_customers, "Map": screen_map, "Stock": screen_stock, "Inward": screen_inward, "Add Stock": screen_addstock, "Production": screen_production, "Dispatch": screen_dispatch, "WhatsApp": screen_wa, "Orders": screen_orders, "Returns": screen_returns,
            "Raw & Waste": screen_raw, "Count": screen_count, "Reports": screen_reports, "Fix entries": screen_fix, "Admin": screen_admin}
 
 st.markdown('<div class="eg-hero"><div><div class="t">🌿 Evergreen Stock%s</div><div class="s">Evergreen Irrigation · %s</div></div><div class="pill">%s</div></div>' % ("" if LIVE else " · TRIAL", date.today().strftime("%a, %d %b %Y"), html.escape(str(ME))), unsafe_allow_html=True)
@@ -1893,7 +1938,7 @@ with st.sidebar:
     st.write("Signed in: **%s** (%s)" % (ME, ROLE))
     if st.button("Sign out"):
         act("logout"); L.end_session(S, st.session_state.get("tok")); set_cookie(None); st.session_state.clear(); st.query_params.clear(); st.rerun()
-GROUPS = [("Stock", ["Stock", "Count", "Add Stock"]), ("Make", ["Production", "Raw & Waste", "Inward"]), ("Sell", ["Dispatch", "Orders", "Customers", "Returns", "WhatsApp"]),
+GROUPS = [("Stock", ["Stock", "Count", "Add Stock"]), ("Make", ["Production", "Raw & Waste", "Inward"]), ("Sell", ["Dispatch", "Orders", "Customers", "Map", "Returns", "WhatsApp"]),
           ("Transport", ["Transport", "Sprinkler loads"]), ("Books", ["Day book", "Prices", "Summary", "Reports"]), ("Admin", ["Fix entries", "Admin"])]
 nav = L.NAV[ROLE]
 grp_ok = [(g, [p for p in ps if p in nav]) for g, ps in GROUPS]; grp_ok = [(g, ps) for g, ps in grp_ok if ps]

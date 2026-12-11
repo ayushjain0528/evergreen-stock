@@ -5,13 +5,13 @@ import pandas as pd
 from store import SCHEMA, new_id, stamp, today, hash_pin, check_hash, token_hash, new_token, now
 from datetime import timedelta, date as _date
 
-LOGIC_VERSION = "2026-12-08-a"
+LOGIC_VERSION = "2026-12-11-a"
 BUCKETS = ["good", "hold", "bgrade", "recycle", "scrap"]
 BUCKET_NAME = {"good": "Good stock", "hold": "On hold (returns)", "bgrade": "B-grade", "recycle": "To recycle", "scrap": "Scrap"}
 ROLES = ["admin", "supervisor", "operator", "loader", "sales"]
 NAV = {
-    "admin":      ["Stock", "Production", "Dispatch", "Orders", "Customers", "Inward", "Add Stock", "WhatsApp", "Returns", "Raw & Waste", "Count", "Transport", "Sprinkler loads", "Day book", "Prices", "Summary", "Reports", "Fix entries", "Admin"],
-    "supervisor": ["Stock", "Production", "Dispatch", "Orders", "Customers", "Inward", "Add Stock", "WhatsApp", "Returns", "Raw & Waste", "Count", "Transport", "Sprinkler loads", "Day book", "Prices", "Summary", "Reports", "Fix entries"],
+    "admin":      ["Stock", "Production", "Dispatch", "Orders", "Customers", "Map", "Inward", "Add Stock", "WhatsApp", "Returns", "Raw & Waste", "Count", "Transport", "Sprinkler loads", "Day book", "Prices", "Summary", "Reports", "Fix entries", "Admin"],
+    "supervisor": ["Stock", "Production", "Dispatch", "Orders", "Customers", "Map", "Inward", "Add Stock", "WhatsApp", "Returns", "Raw & Waste", "Count", "Transport", "Sprinkler loads", "Day book", "Prices", "Summary", "Reports", "Fix entries"],
     "operator":   ["Stock", "Production", "Inward", "Add Stock", "Raw & Waste", "Count"],
     "loader":     ["Stock", "Dispatch", "Customers", "Inward", "Returns"],
     "sales":      ["Stock", "Orders", "Customers", "Returns"],
@@ -666,6 +666,114 @@ def customer_history(items_rows, moves_rows, text, d1, d2):
         it = items.loc[m["item_id"]] if m["item_id"] in items.index else None
         out.append(dict(Date=m["date"], Customer=p or "(no customer named)", Vehicle=m["vehicle"], Item=(it["brand"] + " | " + it["name"]) if it is not None else m["item_id"], Qty=abs(f(m["qty"])), Unit=it["unit"] if it is not None else ""))
     return pd.DataFrame(out, columns=["Date", "Customer", "Vehicle", "Item", "Qty", "Unit"]).sort_values(["Customer", "Date"], ascending=[True, False]) if out else pd.DataFrame(columns=["Date", "Customer", "Vehicle", "Item", "Qty", "Unit"])
+
+# ---------- Map: where our customers are ----------
+# Town centres (approximate, good for a map pin, not for finding a shop). A customer whose name holds one of these words is placed there
+# automatically. A town that is not here, or an exact shop spot, is set by hand on the Map screen.
+TOWNS = {
+    "sandur": (15.092, 76.549), "hiriyur": (13.944, 76.616), "jagalur": (14.516, 76.367), "challakere": (14.319, 76.654), "kottur": (14.814, 76.167),
+    "kudligi": (14.901, 76.387), "kudili": (14.901, 76.387), "nelamangala": (13.095, 77.393), "mandya": (12.522, 76.895), "hassan": (13.007, 76.100),
+    "hoskote": (13.070, 77.798), "channagiri": (14.025, 75.927), "gowribidanur": (13.606, 77.517), "gowribindanur": (13.606, 77.517), "gauribidanur": (13.606, 77.517),
+    "gudibande": (13.674, 77.704), "shidlaghatta": (13.389, 77.862), "sidlaghatta": (13.389, 77.862), "chickballapur": (13.435, 77.727), "chickbellapur": (13.435, 77.727),
+    "chikkaballapur": (13.435, 77.727), "bagepalli": (13.783, 77.796), "magadi": (12.957, 77.227), "sira": (13.741, 76.904), "bangarpete": (12.993, 78.178),
+    "bangarpet": (12.993, 78.178), "gundlupete": (11.810, 76.686), "raichur": (16.212, 77.356), "malur": (13.005, 77.938), "ranebennur": (14.623, 75.621),
+    "harpanhalli": (14.784, 75.991), "harapanahalli": (14.784, 75.991), "arsikere": (13.314, 76.257), "ramnagara": (12.720, 77.281), "ramanagara": (12.720, 77.281),
+    "pandavpura": (12.495, 76.671), "pandavapura": (12.495, 76.671), "kolar": (13.136, 78.129), "tamaka": (13.150, 78.130), "vemgal": (13.100, 78.050),
+    "chitradurga": (14.226, 76.400), "tumakuru": (13.340, 77.101), "tumkur": (13.340, 77.101), "bengaluru": (12.972, 77.595), "bangalore": (12.972, 77.595),
+    "davangere": (14.464, 75.922), "shivamogga": (13.930, 75.568), "mysuru": (12.296, 76.639), "mysore": (12.296, 76.639), "ballari": (15.139, 76.921),
+    "hospet": (15.269, 76.391), "chintamani": (13.400, 78.050), "srinivaspur": (13.337, 78.215), "mulbagal": (13.164, 78.392), "doddaballapur": (13.295, 77.537),
+    "devanahalli": (13.248, 77.713), "hindupur": (13.828, 77.491), "anantapur": (14.682, 77.601), "pavagada": (14.100, 77.280), "madhugiri": (13.660, 77.210),
+    "koratagere": (13.520, 77.240), "tiptur": (13.259, 76.477), "turuvekere": (13.163, 76.667), "krishnarajpet": (12.662, 76.490), "nagamangala": (12.819, 76.750),
+    "maddur": (12.584, 77.045), "malavalli": (12.384, 77.063), "kunigal": (13.023, 77.027), "hosadurga": (13.800, 76.290), "holalkere": (14.040, 76.180),
+    "molakalmuru": (14.720, 76.740), "harihar": (14.510, 75.800), "bagalkot": (16.181, 75.696), "tumakuru ": (13.340, 77.101),
+}
+
+def clean_place_key(s):
+    return " ".join(str(s or "").lower().replace(",", " ").replace(".", " ").replace("-", " ").split())
+
+def place_from_name(name):
+    """(lat, lon, town) if the customer's name holds a known town, else None. The word nearest the end of the name wins, because a name ends with its town."""
+    words = clean_place_key(name).split(); best = None
+    for i, w in enumerate(words):
+        if w in TOWNS: best = (TOWNS[w][0], TOWNS[w][1], w.title())
+    return best
+
+def _in_india(la, lo): return 6.0 <= la <= 37.5 and 68.0 <= lo <= 98.0
+
+def parse_spot(text, resolve=True):
+    """Find a map spot in what the person pasted: a Google Maps link, 'lat, lon', or a town name.
+    Returns (lat, lon, how) or None. A short maps.app.goo.gl link is opened once to read the real address (needs internet; fails quietly)."""
+    import re
+    t = str(text or "").strip()
+    if not t: return None
+    def grab(x):
+        for pat in (r"!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)", r"@(-?\d+\.\d+),\s*(-?\d+\.\d+)", r"[?&](?:q|ll|query|center)=(-?\d+\.\d+)(?:,|%2C)\s*(-?\d+\.\d+)", r"^\s*(-?\d+\.\d+)\s*[, ]\s*(-?\d+\.\d+)\s*$"):
+            m = re.search(pat, x)
+            if m and _in_india(float(m.group(1)), float(m.group(2))): return float(m.group(1)), float(m.group(2))
+        return None
+    g = grab(t)
+    if g: return g[0], g[1], "pinned"
+    if re.match(r"https?://", t) and resolve:
+        try:
+            import requests
+            r = requests.get(t, allow_redirects=True, timeout=8, headers={"User-Agent": "Mozilla/5.0"})
+            for x in [r.url] + [h.headers.get("Location", "") for h in r.history] + [r.text[:200000]]:
+                g = grab(x)
+                if g: return g[0], g[1], "pinned"
+        except Exception: pass
+        return None
+    k = clean_place_key(t)
+    if k in TOWNS: return TOWNS[k][0], TOWNS[k][1], "town"
+    p = place_from_name(t)
+    return (p[0], p[1], "town") if p else None
+
+def places_load(store):
+    """Saved spots: {customer key: dict(lat, lon, source, note)}. The newest row for a customer wins."""
+    out = {}
+    for r in store.rows("Places"):
+        la, lo = f(r.get("lat"), None), f(r.get("lon"), None)
+        if la is None or lo is None or str(r.get("source")) == "removed": continue
+        out[" ".join(str(r["party"]).lower().split())] = dict(lat=la, lon=lo, source=r.get("source", ""), note=r.get("note", ""))
+    return out
+
+def place_set(store, user, party, lat, lon, source, note=""):
+    party = " ".join(str(party).split()); key = party.lower()
+    row = dict(party=party, lat=round(float(lat), 6), lon=round(float(lon), 6), source=source, note=note, ts=stamp(), user=user)
+    old = next((r for r in store.rows("Places") if " ".join(str(r["party"]).lower().split()) == key), None)
+    if old: store.update("Places", old["_r"], row)
+    else: store.append("Places", [row])
+
+def place_clear(store, user, party):
+    old = next((r for r in store.rows("Places") if " ".join(str(r["party"]).lower().split()) == " ".join(str(party).lower().split())), None)
+    if old: row = dict(old); row["source"] = "removed"; row["ts"] = stamp(); row["user"] = user; store.update("Places", old["_r"], row)
+
+def map_points(store, d1, d2):
+    """One point per customer that has a spot (saved by hand, or read from the town in its name), with what was sent in d1..d2.
+    Returns (points, not_placed). A saved spot beats the town in the name. Quantities count rolls only."""
+    items = items_df(store.rows("Items"), False).set_index("id"); saved = places_load(store); agg = {}
+    for m in store.rows("Moves"):
+        if m["type"] != "dispatch" or str(m["void"]) in ("1", "True", "true", "1.0") or m["bucket"] != "good": continue
+        p = " ".join(str(m["party"]).split())
+        if not p or p.upper() in ("FARMER", "WALK IN", "EVERGREEN"): continue
+        a = agg.setdefault(p.lower(), dict(name=p, rolls=0.0, trips=set(), last="", inrange=False))
+        if m["date"] > a["last"]: a["last"] = m["date"]
+        if d1 <= m["date"] <= d2:
+            a["inrange"] = True; a["trips"].add(str(m["ref"]).split(".")[0])
+            if m["item_id"] in items.index and str(items.loc[m["item_id"], "unit"]).startswith("roll"): a["rolls"] += abs(f(m["qty"]))
+    for o in store.rows("Orders"):
+        p = " ".join(str(o["party"]).split())
+        if p and p != OWN_STOCK and p.lower() not in agg: agg[p.lower()] = dict(name=p, rolls=0.0, trips=set(), last="", inrange=False)
+    pts, miss = [], []
+    for k, a in agg.items():
+        s = saved.get(k); pl = None
+        if s: pl = (s["lat"], s["lon"], "set by you" if s["source"] == "pinned" else "town")
+        else:
+            n = place_from_name(a["name"])
+            if n: pl = (n[0], n[1], "town in name")
+        row = dict(name=a["name"], rolls=a["rolls"], trips=len(a["trips"]), last=a["last"], sent=a["inrange"])
+        if pl: row.update(lat=pl[0], lon=pl[1], how=pl[2]); pts.append(row)
+        else: miss.append(row)
+    return sorted(pts, key=lambda r: -r["rolls"]), sorted(miss, key=lambda r: r["name"].lower())
 
 def customer_ledger(items_rows, moves_rows, party, d1, d2):
     """Everything sent to ONE customer (exact name, ignoring capitals and spaces) between d1 and d2, with the price typed at dispatch.
