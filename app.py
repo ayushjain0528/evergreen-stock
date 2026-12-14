@@ -12,7 +12,7 @@ import importlib
 import logic as L
 import wa
 import store as _store
-RELEASE = "2026-12-14-d"        # change on every release; it makes the app reload its own parts after an update
+RELEASE = "2026-12-14-e"        # change on every release; it makes the app reload its own parts after an update
 if getattr(L, "LOGIC_VERSION", None) != RELEASE or "Fleet" not in _store.SCHEMA:
     importlib.reload(_store); importlib.reload(L)
 from store import Store, LocalBackend, SheetsBackend, today, new_id, SCHEMA
@@ -279,6 +279,9 @@ def recent(types, n=8, mine_only=False):
                 if st.button("Save", key="es" + m["id"]) and run(L.edit_move_qty, ME, m["id"], q, ok="Corrected"): st.rerun()
                 nd = st.date_input("Correct date" + (" (whole load)" if m["type"] == "dispatch" else ""), value=date.fromisoformat(m["date"]), max_value=date.today(), key="ed" + m["id"])
                 if st.button("Change date", key="ec" + m["id"]) and run(L.edit_move_date, ME, m["id"], str(nd), ok="Date changed"): st.rerun()
+                if m["type"] == "production":
+                    sh = ["", "A", "B"]; ns = st.selectbox("Correct shift", sh, index=sh.index(m["shift"]) if m["shift"] in sh else 0, format_func=lambda x: x or "(none)", key="esh" + m["id"])
+                    if st.button("Change shift", key="esb" + m["id"]) and run(L.edit_entry, ME, m["id"], shift=ns, ok="Shift changed"): st.rerun()
         if m["type"] == "dispatch" and L.trip_of(m["ref"]) not in shown_refs:
             shown_refs.add(L.trip_of(m["ref"])); slip_button(m["ref"], "Slip (PDF)", "sl_" + m["id"])
         if c3.button("Undo", key="u_" + m["id"]):
