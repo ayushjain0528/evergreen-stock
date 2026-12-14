@@ -12,7 +12,7 @@ import importlib
 import logic as L
 import wa
 import store as _store
-RELEASE = "2026-12-11-a"        # change on every release; it makes the app reload its own parts after an update
+RELEASE = "2026-12-14-a"        # change on every release; it makes the app reload its own parts after an update
 if getattr(L, "LOGIC_VERSION", None) != RELEASE or "Fleet" not in _store.SCHEMA:
     importlib.reload(_store); importlib.reload(L)
 from store import Store, LocalBackend, SheetsBackend, today, new_id, SCHEMA
@@ -298,6 +298,16 @@ def screen_stock():
     if q.strip():
         for w in q.lower().split(): v = v[(v["brand"] + " " + v["name"] + " " + v["category"]).str.lower().str.contains(w, regex=False)]
     if only: v = v[v["good"] > 0]
+    def _results():
+        cols = ["category", "brand", "name", "unit", "good", "hold"] + (["price", "avg_m", "value"] if IS_ADMIN else [])
+        out = v[cols].rename(columns={"category": "Category", "brand": "Brand", "name": "Item", "unit": "Unit", "good": "In stock", "hold": "On hold", "price": "List price", "avg_m": "Avg sold this month", "value": "Value"})
+        cfg = {"In stock": st.column_config.NumberColumn(format="%g"), "On hold": st.column_config.NumberColumn(format="%g")}
+        if IS_ADMIN:
+            cfg.update({"Price": st.column_config.NumberColumn(format="₹%g")}); out["Value"] = out["Value"].map(L.money)
+        df_share("Stock" if cat == "All categories" else cat, out, sub="%s · %d items" % (date.today().strftime("%d %b %Y"), len(out)))
+        st.caption("%d items shown. Other places stock can sit: B-grade %s · To recycle %s · Scrap %s" % (len(out), L.fmt(tab["bgrade"].sum()), L.fmt(tab["recycle"].sum()), L.fmt(tab["scrap"].sum())))
+    searching = bool(q.strip()) or cat != "All categories"
+    if searching: _results()      # a search or a category shows its answer first, above the summary boxes
     m1, m2, m3 = st.columns(3)
     m1.metric("Items in stock", int((tab["good"] > 0).sum()))
     m2.metric("On hold", L.fmt(tab["hold"].sum()))
@@ -322,13 +332,7 @@ def screen_stock():
     with st.expander("Today's movement (%d items)" % len(tm), expanded=not tm.empty):
         if tm.empty: st.caption("Nothing recorded today yet.")
         else: df_share("Today's movement", tm)
-    cols = ["category", "brand", "name", "unit", "good", "hold"] + (["price", "avg_m", "value"] if IS_ADMIN else [])
-    out = v[cols].rename(columns={"category": "Category", "brand": "Brand", "name": "Item", "unit": "Unit", "good": "In stock", "hold": "On hold", "price": "List price", "avg_m": "Avg sold this month", "value": "Value"})
-    cfg = {"In stock": st.column_config.NumberColumn(format="%g"), "On hold": st.column_config.NumberColumn(format="%g")}
-    if IS_ADMIN:
-        cfg.update({"Price": st.column_config.NumberColumn(format="₹%g")}); out["Value"] = out["Value"].map(L.money)
-    df_share("Stock" if cat == "All categories" else cat, out, sub="%s · %d items" % (date.today().strftime("%d %b %Y"), len(out)))
-    st.caption("%d items shown. Other places stock can sit: B-grade %s · To recycle %s · Scrap %s" % (len(out), L.fmt(tab["bgrade"].sum()), L.fmt(tab["recycle"].sum()), L.fmt(tab["scrap"].sum())))
+    if not searching: _results()
 
 
 def entry_picker(pre, items, tab, kinds=None, allow_new=True, rtypes=None):
