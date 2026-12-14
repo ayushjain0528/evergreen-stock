@@ -12,7 +12,7 @@ import importlib
 import logic as L
 import wa
 import store as _store
-RELEASE = "2026-12-14-c"        # change on every release; it makes the app reload its own parts after an update
+RELEASE = "2026-12-14-d"        # change on every release; it makes the app reload its own parts after an update
 if getattr(L, "LOGIC_VERSION", None) != RELEASE or "Fleet" not in _store.SCHEMA:
     importlib.reload(_store); importlib.reload(L)
 from store import Store, LocalBackend, SheetsBackend, today, new_id, SCHEMA
@@ -1328,29 +1328,26 @@ def screen_count():
                            "Match": (v["state"] == "match").values, "Counted": v["cnt"].values,
                            "Difference": [(c - a) if not pd.isna(c) else None for c, a in zip(v["cnt"], v["app"])]})
         df["Counted"] = df["Counted"].astype(float); df["Difference"] = df["Difference"].astype(float)
-        st.caption("Type the **Counted** number, or the **Difference** (for example -2), or tick **Match**. Then press Save. Save before you change the search or filter.")
-        with st.form("cnt_form_" + cid, clear_on_submit=False):
-            ed = st.data_editor(df, hide_index=True, **WIDE, disabled=["Item", "Unit", "App stock", "id"], column_order=["Item", "Unit", "App stock", "Match", "Counted", "Difference"],
-                                column_config={"App stock": st.column_config.NumberColumn(format="%g"), "Match": st.column_config.CheckboxColumn("Match ✔", width="small"),
-                                               "Counted": st.column_config.NumberColumn(min_value=0, format="%g"), "Difference": st.column_config.NumberColumn(format="%+g")},
-                                key="cnt_ed_%s_%s_%s_%s" % (cid, q, cat, view))
-            go = st.form_submit_button("💾 Save", type="primary")
-        if go:
-            ent = {}
-            for (_, o), (_, n) in zip(df.iterrows(), ed.iterrows()):
-                app = float(o["App stock"]); c0, d0, m0 = _num(o["Counted"]), _num(o["Difference"]), bool(o["Match"]); c1_, d1_, m1_ = _num(n["Counted"]), _num(n["Difference"]), bool(n["Match"])
-                if c1_ != c0: new = c1_
-                elif d1_ != d0: new = None if d1_ is None else round(app + d1_, 3)
-                elif m1_ and not m0: new = app
-                elif m0 and not m1_: new = None
-                else: continue
-                ent[o["id"]] = (app, new)
-            if not ent: st.warning("Nothing changed.")
-            else:
-                try:
-                    L.count_save(S, ME, cid, cname, cdate, ent); act("count_save", "%s %d" % (cname, len(ent))); st.session_state["cnt_cur"] = {"id": cid, "name": cname, "date": cdate}
-                    st.toast("Saved %d items" % len(ent), icon="✅"); st.rerun()
-                except L.Problem as e: st.error(str(e))
+        st.caption("Type the **Counted** number, or the **Difference** (for example -2), or tick **Match**. Each entry is saved by itself, the moment you enter it.")
+        ver = st.session_state.get("cnt_ver", 0)
+        ed = st.data_editor(df, hide_index=True, **WIDE, disabled=["Item", "Unit", "App stock", "id"], column_order=["Item", "Unit", "App stock", "Match", "Counted", "Difference"],
+                            column_config={"App stock": st.column_config.NumberColumn(format="%g"), "Match": st.column_config.CheckboxColumn("Match ✔", width="small"),
+                                           "Counted": st.column_config.NumberColumn(min_value=0, format="%g"), "Difference": st.column_config.NumberColumn(format="%+g")},
+                            key="cnt_ed_%s_%d" % (cid, ver))
+        ent = {}
+        for (_, o), (_, n) in zip(df.iterrows(), ed.iterrows()):
+            app = float(o["App stock"]); c0, d0, m0 = _num(o["Counted"]), _num(o["Difference"]), bool(o["Match"]); c1_, d1_, m1_ = _num(n["Counted"]), _num(n["Difference"]), bool(n["Match"])
+            if c1_ != c0: new = c1_
+            elif d1_ != d0: new = None if d1_ is None else round(app + d1_, 3)
+            elif m1_ and not m0: new = app
+            elif m0 and not m1_: new = None
+            else: continue
+            ent[o["id"]] = (app, new)
+        if ent:
+            try:
+                L.count_save(S, ME, cid, cname, cdate, ent); act("count_save", "%s %d" % (cname, len(ent))); st.session_state["cnt_cur"] = {"id": cid, "name": cname, "date": cdate}
+                st.session_state["cnt_ver"] = ver + 1; st.rerun()
+            except L.Problem as e: st.error(str(e))
     # ----- the result -----
     d = t[t["state"] == "diff"]
     st.divider(); st.markdown("#### Differences (%d)" % len(d))
