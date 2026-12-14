@@ -16,6 +16,7 @@ SCHEMA = {
     "Freight":  ["ref", "ts", "date", "vehicle", "party", "transporter", "amount", "note", "user", "paid", "paid_on"],
     "Loads":    ["id", "ts", "date", "vehicle", "round", "sets", "note", "user", "void"],
     "Places":   ["party", "lat", "lon", "source", "note", "ts", "user"],
+    "Counts":   ["count_id", "name", "count_date", "item_id", "app_qty", "counted", "status", "applied", "ts", "user"],
     "Log":      ["ts", "date", "user", "role", "action", "screen", "detail", "result", "ms"],
 }
 READ = [t for t in SCHEMA if t != "Log"]      # the activity log is write-only for the app (it can grow large)

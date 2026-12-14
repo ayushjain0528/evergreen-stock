@@ -5,7 +5,7 @@ import pandas as pd
 from store import SCHEMA, new_id, stamp, today, hash_pin, check_hash, token_hash, new_token, now
 from datetime import timedelta, date as _date
 
-LOGIC_VERSION = "2026-12-14-a"
+LOGIC_VERSION = "2026-12-14-b"
 BUCKETS = ["good", "hold", "bgrade", "recycle", "scrap"]
 BUCKET_NAME = {"good": "Good stock", "hold": "On hold (returns)", "bgrade": "B-grade", "recycle": "To recycle", "scrap": "Scrap"}
 ROLES = ["admin", "supervisor", "operator", "loader", "sales"]
@@ -274,6 +274,54 @@ def add_counts(store, user, counts, date=None, note="Stock count"):
         if abs(diff) > 1e-9: out.append(_move(iid, diff, "good", "count", ref, user, date, note=note))
     if out: store.append("Moves", out)
     return len(out)
+
+# ---------- stock count sheets (count on a date, match / difference per item, optional apply) ----------
+def _mdate(m):
+    d = str(m.get("date", ""))
+    return d if re.match(r"^\d{4}-\d\d-\d\d$", d) else str(m.get("ts", ""))[:10]
+
+def stock_asof(moves_rows, day):
+    """Good stock of every item at the end of a day (entries dated up to and including that day, cancelled ones left out)."""
+    out = {}
+    for m in moves_rows:
+        if m["bucket"] != "good" or str(m["void"]) in ("1", "True", "true", "1.0") or _mdate(m) > day: continue
+        out[m["item_id"]] = out.get(m["item_id"], 0.0) + f(m["qty"])
+    return {k: round(v, 3) for k, v in out.items()}
+
+def counts_load(store):
+    """{count_id: {"name", "date", "rows": {item_id: latest row}}}; the newest saved row of an item wins, older ones stay as history."""
+    res = {}
+    for r in store.rows("Counts"):
+        c = res.setdefault(r["count_id"], {"name": r["name"], "date": r["count_date"], "rows": {}, "ts": ""})
+        c["rows"][r["item_id"]] = r; c["name"] = r["name"] or c["name"]; c["ts"] = max(c["ts"], str(r["ts"]))
+    return res
+
+def count_save(store, user, count_id, name, cdate, entries):
+    """entries = {item_id: (app_qty, counted or None)}. counted None clears that item's line."""
+    out = []; t = stamp()
+    for iid, (app, c) in entries.items():
+        if c is not None:
+            c = f(c, None)
+            if c is None or c < 0 or c > 1_000_000: raise Problem("A counted quantity is not valid.")
+        status = "" if c is None else ("match" if abs(c - app) < 1e-9 else "diff")
+        out.append(dict(count_id=count_id, name=name, count_date=cdate, item_id=iid, app_qty=round(app, 3), counted=("" if c is None else round(c, 3)), status=status, applied="", ts=t, user=user))
+    if out: store.append("Counts", out)
+    return len(out)
+
+def count_apply(store, user, count_id):
+    """Write the differences of a count into the stock (counted minus the app stock on the count day), once per item."""
+    c = counts_load(store).get(count_id)
+    if not c: raise Problem("Count not found.")
+    ref = new_id(); mv = []; done = []
+    for iid, r in c["rows"].items():
+        if r["status"] != "diff" or str(r["applied"]) in ("1", "True", "true"): continue
+        diff = round(f(r["counted"]) - f(r["app_qty"]), 3)
+        if abs(diff) > 1e-9: mv.append(_move(iid, diff, "good", "count", ref, user, c["date"], note="Count '%s' as on %s" % (c["name"], c["date"]))); done.append(r)
+    if not mv: return 0
+    store.append("Moves", mv)
+    t = stamp()
+    store.append("Counts", [dict(r, applied="1", ts=t, user=user) for r in done])
+    return len(mv)
 
 def void_move_group(store, user, move_id):
     """Void an entry and everything saved with it."""

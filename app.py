@@ -12,7 +12,7 @@ import importlib
 import logic as L
 import wa
 import store as _store
-RELEASE = "2026-12-14-a"        # change on every release; it makes the app reload its own parts after an update
+RELEASE = "2026-12-14-b"        # change on every release; it makes the app reload its own parts after an update
 if getattr(L, "LOGIC_VERSION", None) != RELEASE or "Fleet" not in _store.SCHEMA:
     importlib.reload(_store); importlib.reload(L)
 from store import Store, LocalBackend, SheetsBackend, today, new_id, SCHEMA
@@ -1252,23 +1252,131 @@ def screen_raw():
     recent(["raw_in", "raw_use", "waste"])
 
 
+def _num(x):
+    try:
+        if x is None or pd.isna(x) or x == "": return None
+        return float(x)
+    except Exception: return None
+
+
+def _count_xlsx(name, cdate, rows):
+    import io
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill
+    wb = Workbook(); ws = wb.active; ws.title = "Stock count"
+    ws.append(["%s (as on %s)" % (name, cdate)]); ws["A1"].font = Font(bold=True, size=12); ws.append([])
+    ws.append(["Category", "Item", "Unit", "App stock", "Counted", "Result", "Difference"])
+    for c in ws[3]: c.font = Font(bold=True, color="FFFFFF"); c.fill = PatternFill("solid", fgColor="2E5E3E")
+    for r in rows: ws.append(r)
+    for col, w in zip("ABCDEFG", [20, 52, 9, 12, 12, 12, 12]): ws.column_dimensions[col].width = w
+    ws.freeze_panes = "A4"; bio = io.BytesIO(); wb.save(bio); return bio.getvalue()
+
+
 def screen_count():
-    items, _, tab = load()
+    items, moves, tab = load()
     st.subheader("Stock count")
-    st.caption("Type what you actually counted. Leave blank to skip. Saving sets the stock to your number.")
-    cats = [c for c in L.categories(S.rows("Items"), S.rows("Lists")) if c in set(tab["category"])]
-    cat = st.selectbox("Category", cats, key="cnt_c")
-    v = tab[tab["category"] == cat]
-    df = pd.DataFrame({"id": v["id"], "Item": v["brand"] + " | " + (v["subcategory"] + " - " if False else "") + v["name"], "Unit": v["unit"], "System": v["good"], "Counted": [None] * len(v)})
-    ed = st.data_editor(df, hide_index=True, **WIDE, disabled=["Item", "Unit", "System", "id"], column_order=["Item", "Unit", "System", "Counted"],
-                        column_config={"Counted": st.column_config.NumberColumn(min_value=0, format="%g"), "System": st.column_config.NumberColumn(format="%g")}, key="cnt_ed_" + cat)
-    if st.button("Save counts", type="primary"):
-        got = {r["id"]: r["Counted"] for _, r in ed.iterrows() if pd.notna(r["Counted"])}
-        if not got: st.warning("Nothing typed yet.")
-        else:
-            try:
-                n = L.add_counts(S, ME, got); act("add_counts", "%d items" % n); st.toast("Updated %d items" % n, icon="✅"); st.rerun()
-            except L.Problem as e: st.error(str(e))
+    st.caption("Count on a date, type what you counted (or the difference), or tick Match. Nothing changes in the stock until the owner presses Apply at the bottom.")
+    counts = L.counts_load(S)
+    names = {k: "%s  (as on %s)" % (v["name"], v["date"]) for k, v in sorted(counts.items(), key=lambda kv: kv[1]["ts"], reverse=True)}
+    cur = st.session_state.get("cnt_cur")
+    opts = ["new"] + list(names.keys()) + ([cur["id"]] if cur and cur["id"] not in names else [])
+    if "cnt_pick" not in st.session_state or st.session_state["cnt_pick"] not in opts: st.session_state["cnt_pick"] = cur["id"] if cur and cur["id"] in opts else (opts[1] if len(opts) > 1 else "new")
+    pick = st.selectbox("Count", opts,
+                        format_func=lambda k: "➕ Start a new count" if k == "new" else (names.get(k) or "%s  (as on %s)  new, not saved yet" % (cur["name"], cur["date"])), key="cnt_pick")
+    if pick == "new":
+        c1, c2 = st.columns(2)
+        nm = c1.text_input("Name of this count", value="Stock count", key="cnt_nm")
+        dt = c2.date_input("Counted as on (date)", value=date.today(), key="cnt_dt")
+        def _go():
+            c = {"id": new_id(), "name": nm.strip() or "Stock count", "date": dt.isoformat()}; st.session_state["cnt_cur"] = c; st.session_state["cnt_pick"] = c["id"]
+        st.button("Start this count", type="primary", key="cnt_go", on_click=_go)
+        if names: st.caption("Or pick an earlier count above to carry on with it or to look at it.")
+        return
+    info = counts.get(pick) or {"name": cur["name"], "date": cur["date"], "rows": {}}
+    cid, cname, cdate = pick, info["name"], info["date"]; saved = info["rows"]
+    asof = L.stock_asof(S.rows("Moves"), cdate)
+    t = items.copy(); t["app"] = t["id"].map(lambda i: asof.get(i, 0.0))
+    ghost = [i for i in asof if i not in set(t["id"]) and abs(asof[i]) > 1e-9]       # switched-off items that still hold stock
+    if ghost:
+        allit = L.items_df(S.rows("Items"), False); t = pd.concat([t, allit[allit["id"].isin(ghost)].assign(app=lambda d: d["id"].map(asof))], ignore_index=True)
+    t["app"] = t.apply(lambda r: f_(saved[r["id"]]["app_qty"]) if r["id"] in saved and saved[r["id"]]["status"] else r["app"], axis=1)
+    t["cnt"] = t["id"].map(lambda i: _num(saved[i]["counted"]) if i in saved and saved[i]["status"] else None)
+    t["cnt"] = t["cnt"].astype(float)
+    t["state"] = t.apply(lambda r: "" if pd.isna(r["cnt"]) else ("match" if abs(r["cnt"] - r["app"]) < 1e-9 else "diff"), axis=1)
+    cats = L.categories(S.rows("Items"), S.rows("Lists")); t["_o"] = t["category"].map(lambda c: cats.index(c) if c in cats else 99)
+    t = t.sort_values(["_o", "brand", "name"]).reset_index(drop=True)
+    n_all, n_m, n_d = len(t), int((t["state"] == "match").sum()), int((t["state"] == "diff").sum())
+    st.markdown("**%s**, as on **%s**" % (cname, cdate))
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Items", n_all); m2.metric("Matched", n_m); m3.metric("Differences", n_d); m4.metric("Not counted yet", n_all - n_m - n_d)
+    c1, c2, c3 = st.columns([2, 1, 1])
+    q = c1.text_input("🔍 Search", placeholder="e.g. 12mm heavy, rain pipe, 63", key="cnt_q")
+    cat = c2.selectbox("Category", ["All categories"] + [c for c in cats if c in set(t["category"])], key="cnt_cat")
+    view = c3.selectbox("Show", ["All", "Not counted yet", "Matched", "Differences"], key="cnt_view")
+    v = t
+    for w in q.lower().split(): v = v[(v["brand"] + " " + v["name"] + " " + v["category"]).str.lower().str.contains(re.escape(w), na=False)]
+    if cat != "All categories": v = v[v["category"] == cat]
+    if view == "Not counted yet": v = v[v["state"] == ""]
+    elif view == "Matched": v = v[v["state"] == "match"]
+    elif view == "Differences": v = v[v["state"] == "diff"]
+    if v.empty: st.info("No item for this search.")
+    else:
+        todo = v[v["state"] == ""]
+        if len(todo) and st.button("✅ Mark the %d shown, not yet counted, as matched" % len(todo), key="cnt_allm"):
+            L.count_save(S, ME, cid, cname, cdate, {r["id"]: (r["app"], r["app"]) for _, r in todo.iterrows()}); act("count_match_all", "%s %d" % (cname, len(todo))); st.toast("Marked %d as matched" % len(todo), icon="✅"); st.rerun()
+        df = pd.DataFrame({"id": v["id"].values, "Item": (v["brand"] + " | " + v["name"]).values, "Unit": v["unit"].values, "App stock": v["app"].values,
+                           "Match": (v["state"] == "match").values, "Counted": v["cnt"].values,
+                           "Difference": [(c - a) if not pd.isna(c) else None for c, a in zip(v["cnt"], v["app"])]})
+        df["Counted"] = df["Counted"].astype(float); df["Difference"] = df["Difference"].astype(float)
+        st.caption("Type the **Counted** number, or the **Difference** (for example -2), or tick **Match**. Then press Save. Save before you change the search or filter.")
+        with st.form("cnt_form_" + cid, clear_on_submit=False):
+            ed = st.data_editor(df, hide_index=True, **WIDE, disabled=["Item", "Unit", "App stock", "id"], column_order=["Item", "Unit", "App stock", "Match", "Counted", "Difference"],
+                                column_config={"App stock": st.column_config.NumberColumn(format="%g"), "Match": st.column_config.CheckboxColumn("Match ✔", width="small"),
+                                               "Counted": st.column_config.NumberColumn(min_value=0, format="%g"), "Difference": st.column_config.NumberColumn(format="%+g")},
+                                key="cnt_ed_%s_%s_%s_%s" % (cid, q, cat, view))
+            go = st.form_submit_button("💾 Save", type="primary")
+        if go:
+            ent = {}
+            for (_, o), (_, n) in zip(df.iterrows(), ed.iterrows()):
+                app = float(o["App stock"]); c0, d0, m0 = _num(o["Counted"]), _num(o["Difference"]), bool(o["Match"]); c1_, d1_, m1_ = _num(n["Counted"]), _num(n["Difference"]), bool(n["Match"])
+                if c1_ != c0: new = c1_
+                elif d1_ != d0: new = None if d1_ is None else round(app + d1_, 3)
+                elif m1_ and not m0: new = app
+                elif m0 and not m1_: new = None
+                else: continue
+                ent[o["id"]] = (app, new)
+            if not ent: st.warning("Nothing changed.")
+            else:
+                try:
+                    L.count_save(S, ME, cid, cname, cdate, ent); act("count_save", "%s %d" % (cname, len(ent))); st.session_state["cnt_cur"] = {"id": cid, "name": cname, "date": cdate}
+                    st.toast("Saved %d items" % len(ent), icon="✅"); st.rerun()
+                except L.Problem as e: st.error(str(e))
+    # ----- the result -----
+    d = t[t["state"] == "diff"]
+    st.divider(); st.markdown("#### Differences (%d)" % len(d))
+    if d.empty: st.caption("No differences saved yet.")
+    else:
+        rows = [(r["brand"] + " " + r["name"], L.fmt(r["app"]), L.fmt(r["cnt"]), "%+g" % round(r["cnt"] - r["app"], 3)) for _, r in d.iterrows()]
+        share_table("Count differences", ["Item", "App", "Counted", "Diff"], rows, num=(1, 2, 3), bold=(3,), sub="as on " + cdate)
+        table_pdf_button("Count differences " + cdate, cname, ["Item", "App", "Counted", "Difference"], rows, num=(1, 2, 3), key="cnt_pdf")
+    allrows = [[r["category"], r["brand"] + " | " + r["name"], r["unit"], r["app"], r["cnt"] if pd.notna(r["cnt"]) else "",
+                {"match": "Match", "diff": "Unmatch", "": ""}[r["state"]], round(r["cnt"] - r["app"], 3) if pd.notna(r["cnt"]) else ""] for _, r in t.iterrows()]
+    st.download_button("⬇️ Download whole count sheet (Excel)", _count_xlsx(cname, cdate, allrows), "stock-count-%s.xlsx" % cdate, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", key="cnt_xl")
+    if CAN_MANAGE and len(d):
+        pend = [r for _, r in d.iterrows() if str(saved[r["id"]]["applied"]) not in ("1", "True", "true")]
+        with st.expander("🛠 Apply these differences to the stock (owner / supervisor)"):
+            if not pend: st.success("All the differences of this count are already applied.")
+            else:
+                st.warning("This adds one correction entry (dated %s) for each of the %d items with a difference, equal to counted minus app stock. Each can be cancelled later in Fix entries. Nothing else is touched." % (cdate, len(pend)))
+                ok = st.checkbox("I have checked the differences above and want them applied.", key="cnt_ok_" + cid)
+                if st.button("Apply %d differences" % len(pend), type="primary", disabled=not ok, key="cnt_apply"):
+                    try: n = L.count_apply(S, ME, cid); act("count_apply", "%s %d" % (cname, n)); st.toast("Applied %d corrections" % n, icon="✅"); st.rerun()
+                    except L.Problem as e: st.error(str(e))
+
+
+def f_(x, d=0.0):
+    try: return float(x)
+    except Exception: return d
 
 
 KIND = {"opening": "Opening / stock added", "production": "Production", "dispatch": "Dispatch", "inward": "Inward (purchase)", "return": "Return (on hold)",
