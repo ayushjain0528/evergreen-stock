@@ -5,7 +5,7 @@ import pandas as pd
 from store import SCHEMA, new_id, stamp, today, hash_pin, check_hash, token_hash, new_token, now
 from datetime import timedelta, date as _date
 
-LOGIC_VERSION = "2026-12-14-b"
+LOGIC_VERSION = "2026-12-14-c"
 BUCKETS = ["good", "hold", "bgrade", "recycle", "scrap"]
 BUCKET_NAME = {"good": "Good stock", "hold": "On hold (returns)", "bgrade": "B-grade", "recycle": "To recycle", "scrap": "Scrap"}
 ROLES = ["admin", "supervisor", "operator", "loader", "sales"]
@@ -276,9 +276,18 @@ def add_counts(store, user, counts, date=None, note="Stock count"):
     return len(out)
 
 # ---------- stock count sheets (count on a date, match / difference per item, optional apply) ----------
+def _as_day(x):
+    """A day as YYYY-MM-DD from text, or from a Google Sheets date number (an entry edited by hand in the sheet can come back as a number such as 46349)."""
+    x = str(x).strip()
+    if re.match(r"^\d{4}-\d\d-\d\d", x): return x[:10]
+    try:
+        n = float(x)
+        if 30000 < n < 80000: return (_date(1899, 12, 30) + timedelta(days=int(n))).isoformat()
+    except Exception: pass
+    return ""
+
 def _mdate(m):
-    d = str(m.get("date", ""))
-    return d if re.match(r"^\d{4}-\d\d-\d\d$", d) else str(m.get("ts", ""))[:10]
+    return _as_day(m.get("date", "")) or _as_day(m.get("ts", "")) or "0000-00-00"
 
 def stock_asof(moves_rows, day):
     """Good stock of every item at the end of a day (entries dated up to and including that day, cancelled ones left out)."""
